@@ -551,7 +551,7 @@ git commit -m "feat: add chapter abridging step, switch LLM provider to Groq"
 - Consumes: abridged chapter text from `abridgeChapter()` (Phase 3).
 - Produces: `chunkChapter(abridgedText: string): string[]` (paragraph-sized units) and `insertChunks(bookId, chapter, chunks): Promise<{id: string, order_index: number}[]>` — consumed by Tasks 4.2, 4.3 and Phase 5.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```typescript
 // tests/pipeline/chunk.test.ts
@@ -573,12 +573,12 @@ describe('chunkChapter', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/chunk.test.ts`
 Expected: FAIL
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```typescript
 // pipeline/chunk.ts
@@ -605,17 +605,19 @@ export async function insertChunks(bookId: string, chapter: number, startingOrde
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/chunk.test.ts`
 Expected: PASS (2 tests)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add pipeline/chunk.ts tests/pipeline/chunk.test.ts
 git commit -m "feat: add chapter chunking step"
 ```
+
+**Actual:** implemented verbatim as specified — no deviations. Committed as `e253462`.
 
 ### Task 4.2: Key-moment selection
 
@@ -628,7 +630,7 @@ git commit -m "feat: add chapter chunking step"
 - Consumes: chunk rows `{id, order_index, abridged_text}` from Task 4.1.
 - Produces: `selectKeyMoments(chunks): Promise<{chunkId: string, justification: string}[]>` (1-3 entries) — consumed by Phase 5's `extractScene.ts` and `generateIllustrations.ts`.
 
-- [ ] **Step 1: Write the prompt**
+- [x] **Step 1: Write the prompt**
 
 ```typescript
 // pipeline/prompts/selectKeyMoments.ts
@@ -643,7 +645,7 @@ ${numbered}`;
 }
 ```
 
-- [ ] **Step 2: Write the failing test (mocked)**
+- [x] **Step 2: Write the failing test (mocked)**
 
 ```typescript
 // tests/pipeline/selectKeyMoments.test.ts
@@ -674,12 +676,14 @@ describe('selectKeyMoments', () => {
 });
 ```
 
-- [ ] **Step 3: Run test to verify it fails**
+**Actual:** written against `groq-sdk` per the Phase 3 permanent provider switch (Task 3.1), not `@anthropic-ai/sdk` as shown above. Mocked as `class MockGroq { chat = { completions: { create: vi.fn()... } } }` (constructor-mock pattern from `tests/pipeline/abridge.test.ts`), response shape `choices[0].message.content` instead of `content[0].text`. See real file for the working version.
+
+- [x] **Step 3: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/selectKeyMoments.test.ts`
 Expected: FAIL
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 ```typescript
 // pipeline/selectKeyMoments.ts
@@ -706,17 +710,21 @@ export async function selectKeyMoments(chunks: ChunkInput[]): Promise<{ chunkId:
 }
 ```
 
-- [ ] **Step 5: Run test to verify it passes**
+**Actual:** implemented against `groq-sdk` (`new Groq({ apiKey: process.env.GROQ_API_KEY })`, `groq.chat.completions.create({ model: 'llama-3.3-70b-versatile', ... })`, reading `completion.choices[0]?.message?.content`) instead of the Anthropic client shown above, per the permanent Phase 3 switch. Logic otherwise identical.
+
+- [x] **Step 5: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/selectKeyMoments.test.ts`
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add pipeline/selectKeyMoments.ts pipeline/prompts/selectKeyMoments.ts tests/pipeline/selectKeyMoments.test.ts
 git commit -m "feat: add key-moment selection step"
 ```
+
+**Actual:** committed as `96b0038`.
 
 ### Task 4.3: Sequential character extraction
 
@@ -729,7 +737,7 @@ git commit -m "feat: add key-moment selection step"
 - Consumes: all chunks for a book, in `order_index` order (Task 4.1).
 - Produces: inserts `characters` + `character_snapshots` rows directly — consumed at read time by `/api/characters` (Phase 9).
 
-- [ ] **Step 1: Write the prompt**
+- [x] **Step 1: Write the prompt**
 
 ```typescript
 // pipeline/prompts/extractCharacters.ts
@@ -752,7 +760,7 @@ Respond as JSON only: [{"name": string, "description": string}]`;
 }
 ```
 
-- [ ] **Step 2: Write the failing test (mocked, verifies sequential/text-so-far constraint)**
+- [x] **Step 2: Write the failing test (mocked, verifies sequential/text-so-far constraint)**
 
 ```typescript
 // tests/pipeline/extractCharacters.test.ts
@@ -788,12 +796,16 @@ describe('extractCharactersForBook', () => {
 });
 ```
 
-- [ ] **Step 3: Run test to verify it fails**
+**Actual:** written against `groq-sdk` per the Phase 3 switch, mocked via `vi.hoisted(() => ({ createMock: vi.fn() }))` + `class MockGroq { chat = { completions: { create: createMock } } }` (needed `vi.hoisted` specifically here, not just an inline factory, because the test asserts on `createMock.mock.calls` from outside the `vi.mock` factory — a plain factory-local mock can't be referenced by the test body). Response shape `choices[0].message.content`.
+
+This task is the spoiler-safety-critical step (Global Constraints: chunks MUST process in strict `order_index` order, never parallelized). Added a second test beyond the plan's spec — feeds chunks in reverse array order and asserts the prompts still process index-0-then-1 — to get test evidence (not just code inspection) that the ordering guarantee holds even if a caller passes an unsorted array.
+
+- [x] **Step 3: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
 Expected: FAIL
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 ```typescript
 // pipeline/extractCharacters.ts
@@ -832,12 +844,14 @@ export async function extractCharactersForBook(
 }
 ```
 
-- [ ] **Step 5: Run test to verify it passes**
+**Actual:** implemented against `groq-sdk` (same substitution pattern as Task 4.2) instead of the Anthropic client shown above. Ordering/text-accumulation logic implemented exactly as specified: defensive `sort()` before the loop (never trusts caller order), sequential `await` per chunk (no `Promise.all`), `textSoFar` appended only after a chunk's own extraction completes.
+
+- [x] **Step 5: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
 Expected: PASS
 
-- [ ] **Step 6: Wire real Supabase insert function**
+- [x] **Step 6: Wire real Supabase insert function**
 
 ```typescript
 // append to pipeline/extractCharacters.ts
@@ -861,12 +875,14 @@ export async function insertCharacterAndSnapshot(row: { bookId: string; name: st
 }
 ```
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add pipeline/extractCharacters.ts pipeline/prompts/extractCharacters.ts tests/pipeline/extractCharacters.test.ts
 git commit -m "feat: add sequential text-so-far character extraction"
 ```
+
+**Actual:** committed as `f26d5ac`.
 
 ---
 
