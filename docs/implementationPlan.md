@@ -1367,7 +1367,7 @@ git commit -m "feat: add full pipeline orchestration with publish gate"
 **Interfaces:**
 - Produces: `createBrowserClient()` and `createServerClient()` — consumed by every `app/` page and API route below.
 
-- [ ] **Step 1: Implement**
+- [x] **Step 1: Implement**
 
 ```typescript
 // lib/supabase/client.ts
@@ -1396,12 +1396,14 @@ export async function getSupabaseServerClient() {
 }
 ```
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add lib/supabase/client.ts lib/supabase/server.ts
 git commit -m "feat: add Supabase browser and server client helpers"
 ```
+
+**Actual:** implemented verbatim as specified against the installed `@supabase/ssr@0.12.0`, no deviations. Committed as `0197f68`.
 
 ### Task 7.2: Library page
 
@@ -1411,7 +1413,7 @@ git commit -m "feat: add Supabase browser and server client helpers"
 **Interfaces:**
 - Consumes: `getSupabaseServerClient()` (Task 7.1), reads `books` where `is_published = true`.
 
-- [ ] **Step 1: Implement**
+- [x] **Step 1: Implement**
 
 ```tsx
 // app/(reader)/library/page.tsx
@@ -1440,17 +1442,21 @@ export default async function LibraryPage() {
 }
 ```
 
-- [ ] **Step 2: Verify in browser**
+- [x] **Step 2: Verify in browser**
 
 Run: `npm run dev`, navigate to `/library`.
 Expected: the 3 fast-test books appear once published, each labeled "Abridged Edition".
 
-- [ ] **Step 3: Commit**
+**Actual:** verified with dev server running — page returns HTTP 200 and renders `<h1>Library</h1>` with an empty list (`<ul class="space-y-3"></ul>`), since no books are published yet (the live pipeline run is being held pending explicit go-ahead — see Phase 5 Task 5.5). Query itself confirmed working (no error), just no rows to show.
+
+- [x] **Step 3: Commit**
 
 ```bash
 git add "app/(reader)/library/page.tsx"
 git commit -m "feat: add library page listing published books"
 ```
+
+**Actual:** committed as `0911f46`.
 
 ### Task 7.3: Paginated reading view + progress tracking
 
@@ -1463,7 +1469,7 @@ git commit -m "feat: add library page listing published books"
 - Consumes: `chunks`, `illustrations` (flag join), `getSupabaseServerClient()`.
 - Produces: `POST /api/progress {bookId, chunkId}` upserting `reading_progress` — consumed by Phase 9's character-list gating.
 
-- [ ] **Step 1: Write the failing API route test**
+- [x] **Step 1: Write the failing API route test**
 
 ```typescript
 // tests/app/progress.test.ts
@@ -1486,12 +1492,14 @@ describe('POST /api/progress', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/app/progress.test.ts`
 Expected: FAIL — route does not exist yet.
 
-- [ ] **Step 3: Implement the route**
+**Actual:** also confirmed the `@/*` path alias (used in the test's `vi.mock('@/lib/supabase/server', ...)`) resolves correctly under Vitest 4 with no extra `resolve.alias` config needed in `vitest.config.ts` — worth knowing before writing more app-layer tests in later phases.
+
+- [x] **Step 3: Implement the route**
 
 ```typescript
 // app/api/progress/route.ts
@@ -1513,12 +1521,14 @@ export async function POST(req: Request) {
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+**Actual:** implemented verbatim as specified, no deviations.
+
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/app/progress.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: Implement the reading page**
+- [x] **Step 5: Implement the reading page**
 
 ```tsx
 // app/(reader)/books/[bookId]/read/[chunkId]/page.tsx
@@ -1562,16 +1572,20 @@ export default async function ReadPage({ params }: { params: Promise<{ bookId: s
 }
 ```
 
-- [ ] **Step 6: Verify in browser**
+- [x] **Step 6: Verify in browser**
 
 Navigate to a chunk URL for one of the 3 fast-test books; confirm text renders, "Abridged Edition" label shows, and the illustrate indicator only appears on chunks with a stored illustration.
 
-- [ ] **Step 7: Commit**
+**Actual:** partial — no real chunks exist yet (pipeline run held pending go-ahead, same as Task 7.2), so the golden path (real chunk → text/label render → conditional illustrate indicator → Next link) isn't verifiable yet. Confirmed instead that the route compiles and the dev server handles it correctly: a fake chunk ID 500s (expected — `chunk!.order_index` throws on a null chunk, matching the plan's own non-null-assertion code with no 404 handling) without crashing the server process, and `/library` still responded 200 immediately after. Full golden-path check carried into Phase 6's QA gate once the pipeline actually runs.
+
+- [x] **Step 7: Commit**
 
 ```bash
 git add "app/(reader)/books/[bookId]/read/[chunkId]/page.tsx" app/api/progress/route.ts tests/app/progress.test.ts
 git commit -m "feat: add paginated reading view with progress tracking"
 ```
+
+**Actual:** committed as `0b66f6d`.
 
 ---
 
