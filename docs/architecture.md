@@ -44,7 +44,7 @@ Both systems are one repo, two entry points — the pipeline is not a separate d
 |---|---|
 | Frontend | Next.js (App Router) + Tailwind |
 | Backend/DB/Auth/Storage | Supabase (Postgres, Auth, Storage) |
-| Text understanding | Anthropic Claude API (Sonnet-tier for pipeline quality work; a cheaper/faster tier for character chat only) |
+| Text understanding | Groq API (`llama-3.3-70b-versatile` for pipeline quality work; a cheaper/faster Groq model for character chat only) — switched from the originally planned Anthropic Claude during Phase 3 build (see implementationPlan.md Task 3.1) |
 | Image generation | One provider, decided before build starts (Gemini/Imagen, or SDXL/Flux via Replicate or fal.ai) — single fixed painterly/watercolor style |
 | Hosting | Vercel (app), Supabase (managed DB/storage) |
 | Pipeline runner | Node/TypeScript CLI scripts, run locally or via a one-off CI job — not a long-running service |
@@ -81,12 +81,12 @@ readgrafx/
 │   ├── supabase/
 │   │   ├── client.ts             # browser client
 │   │   └── server.ts             # server client (RLS-aware, service-role for pipeline only)
-│   ├── claude.ts                 # thin wrapper around Anthropic SDK calls
+│   ├── groq.ts                   # thin wrapper around Groq SDK calls (was claude.ts)
 │   ├── image-provider.ts         # thin wrapper around chosen image API
 │   └── spoilerGate.ts            # shared position-gating logic (used by API + pipeline)
 ├── pipeline/                     # offline content pipeline — CLI only, never imported by app/
 │   ├── ingest.ts                 # fetch + normalize Gutenberg/Standard Ebooks source
-│   ├── abridge.ts                # chapter -> abridged chapter (Claude)
+│   ├── abridge.ts                # chapter -> abridged chapter (Groq)
 │   ├── chunk.ts                  # abridged chapter -> ordered chunks
 │   ├── selectKeyMoments.ts       # abridged chapter -> 1-3 chunk positions + justification
 │   ├── extractScene.ts           # chunk -> scene JSON
@@ -216,11 +216,11 @@ Confirms and sequences Technical Spec §2–§7. Run via `pipeline/run.ts <bookI
 **Step order (each step's output is the next step's input):**
 
 1. `ingest.ts` — fetch plain text/EPUB, split into raw chapters, insert a `books` row (`is_published = false`).
-2. `abridge.ts` — per chapter, Claude call using the abridging prompt (Tech Spec §7.1) → abridged chapter text. Nothing written to `chunks` yet — this step's output is transient until chunking.
+2. `abridge.ts` — per chapter, Groq call (`llama-3.3-70b-versatile`) using the abridging prompt (Tech Spec §7.1) → abridged chapter text. Nothing written to `chunks` yet — this step's output is transient until chunking.
 3. `chunk.ts` — split each abridged chapter into paragraph/scene-sized units → insert `chunks` rows with `order_index`.
-4. `selectKeyMoments.ts` — per chapter's chunks, one Claude call (Tech Spec §7.2) → 1–3 chunk positions + justification, held in memory for step 6.
-5. `extractCharacters.ts` — walks chunks **in order_index order**, feeding Claude only text seen so far (Tech Spec §4, §7.4). First appearance → insert `characters` row + initial `character_snapshots` row. Every ~20% checkpoint → additional `character_snapshots` row, still text-so-far only. This ordering constraint is the load-bearing part of spoiler safety — it must run strictly sequentially, not batched/parallelized across chunks.
-6. `extractScene.ts` — for each key-moment chunk from step 4, one Claude call (Tech Spec §7.3) using preceding context + character descriptions known *as of that chunk* → scene JSON.
+4. `selectKeyMoments.ts` — per chapter's chunks, one Groq call (Tech Spec §7.2) → 1–3 chunk positions + justification, held in memory for step 6.
+5. `extractCharacters.ts` — walks chunks **in order_index order**, feeding the model only text seen so far (Tech Spec §4, §7.4). First appearance → insert `characters` row + initial `character_snapshots` row. Every ~20% checkpoint → additional `character_snapshots` row, still text-so-far only. This ordering constraint is the load-bearing part of spoiler safety — it must run strictly sequentially, not batched/parallelized across chunks.
+6. `extractScene.ts` — for each key-moment chunk from step 4, one Groq call (Tech Spec §7.3) using preceding context + character descriptions known *as of that chunk* → scene JSON.
 7. `generateIllustrations.ts` — assemble prompt (scene JSON + character descriptions + `books.art_style`, Tech Spec §7.5, pure code no model call) → call image API → upload to Supabase Storage → insert `illustrations` row.
 8. `generatePortraits.ts` — for each character, generate one portrait per `character_snapshots` row using its own description (reuses the same image API wrapper as step 7).
 9. `run.ts` finalization — set `books.is_published = true` only after steps 1–8 all succeed for every chapter.
@@ -280,7 +280,7 @@ POST /api/chat/sessions/:id/messages {content}
   - reject if message_count >= message_cap
   - build system prompt: character_snapshots.description (at started_chunk_id)
     + plot summary up to started_chunk_id (precomputed once at pipeline time, or derived from chunks <= started_chunk_id)
-  - call cheap/fast Claude tier (distinct from pipeline's Sonnet-tier calls)
+  - call a cheap/fast Groq model (distinct from pipeline's llama-3.3-70b-versatile calls)
   - insert user + assistant chat_messages rows, increment message_count
   - log usage for cost tracking (per-session, separate from pipeline_runs)
 ```

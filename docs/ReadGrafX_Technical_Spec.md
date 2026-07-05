@@ -9,8 +9,8 @@
 Matches the existing Lens project stack for consistency:
 - **Frontend:** Next.js + Tailwind
 - **Backend/DB/Auth/Storage:** Supabase
-- **Text understanding:** Anthropic Claude API (Sonnet-tier model)
-- **Image generation:** a separate image-generation API is required — Claude does not generate images. Options to evaluate: Google Gemini/Imagen, Stability AI (SDXL) or Flux via Replicate or fal.ai. For MVP, pick **one** provider and one fixed art style to reduce variables — recommend a painterly/watercolor illustration style, which suits classic literature and is forgiving of minor inconsistency.
+- **Text understanding:** Groq API (`llama-3.3-70b-versatile` for pipeline quality work — abridging, key-moment selection, scene/character extraction; a smaller/faster Groq model for the character-chat experiment tier). **Changed from the originally planned Anthropic Claude API during Phase 3 build (see implementationPlan.md Task 3.1)** — explicit decision to use Groq instead. All "Claude"/"Sonnet-tier" references elsewhere in this doc refer to this Groq setup unless otherwise updated.
+- **Image generation:** a separate image-generation API is required for illustrations. Options to evaluate: Google Gemini/Imagen, Stability AI (SDXL) or Flux via Replicate or fal.ai. For MVP, pick **one** provider and one fixed art style to reduce variables — recommend a painterly/watercolor illustration style, which suits classic literature and is forgiving of minor inconsistency.
 
 ## 2. Content Pipeline (one-time, offline, before user-facing build)
 

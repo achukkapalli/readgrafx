@@ -6,12 +6,12 @@
 
 **Architecture:** See `architecture.md` for full detail. Two systems, one Supabase DB: `pipeline/` (Node/TS CLI scripts, service-role key, paid API calls, run once per book) and `app/` (Next.js reader, anon/user key, RLS-scoped reads). Character chat is a separately-tracked Phase 12 experiment, not core scope.
 
-**Tech Stack:** Next.js (App Router) + Tailwind, Supabase (Postgres/Auth/Storage), Anthropic Claude API, one image-generation provider (TBD — see Phase 5, Task 5.1), Vitest for tests.
+**Tech Stack:** Next.js (App Router) + Tailwind, Supabase (Postgres/Auth/Storage), Groq API (`llama-3.3-70b-versatile` for pipeline calls — switched from the originally planned Anthropic Claude during Phase 3, see Task 3.1), one image-generation provider (TBD — see Phase 5, Task 5.1), Vitest for tests.
 
 ## Global Constraints
 
 - All abridging, chunking, key-moment, scene, and character extraction runs on **abridged text only** — original text is never stored per-chunk, only used transiently as abridging input (Technical Spec §2).
-- `characters`/`character_snapshots` extraction MUST process chunks in strict `order_index` order, feeding Claude only text seen so far — never parallelize across chunks (Technical Spec §4, architecture.md §5 step 5). This is the spoiler-safety mechanism; breaking the ordering breaks spoiler safety silently.
+- `characters`/`character_snapshots` extraction MUST process chunks in strict `order_index` order, feeding the model only text seen so far — never parallelize across chunks (Technical Spec §4, architecture.md §5 step 5). This is the spoiler-safety mechanism; breaking the ordering breaks spoiler safety silently.
 - Illustrations and portraits are shared assets generated once per book, never per-user, never on-demand at read time (Technical Spec §5).
 - Every book row stays `is_published = false` until all pipeline steps succeed for every chapter (architecture.md §4, §5).
 - UI must label every book's text "Abridged Edition" — no toggle to unabridged text in MVP (Product Context §4).
@@ -430,15 +430,27 @@ git commit -m "feat: ingest Gutenberg source text for fast-test batch"
 - Consumes: raw chapter strings from `ingestBook()` (Phase 2).
 - Produces: `abridgeChapter(chapterText: string, ratio: number): Promise<string>` — consumed by `chunk.ts` in Phase 4.
 
-- [ ] **Step 1: Write the prompt template**
+**DEVIATION (permanent, applies to all remaining phases below): mid-task, the LLM provider was switched from Anthropic Claude to Groq.** `npm uninstall @anthropic-ai/sdk && npm install groq-sdk`. Every remaining Anthropic code sample in this document (Phase 4, 5, 12) needs the same substitution when you get there:
+- `import Anthropic from '@anthropic-ai/sdk'` → `import Groq from 'groq-sdk'`
+- `new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })` → `new Groq({ apiKey: process.env.GROQ_API_KEY })`
+- `anthropic.messages.create({ model: 'claude-sonnet-5', max_tokens, messages })` → `groq.chat.completions.create({ model: 'llama-3.3-70b-versatile', max_tokens, messages })` (same `messages` shape)
+- Response shape: `message.content[0].type === 'text' ? message.content[0].text : ...` → `completion.choices[0]?.message?.content`
+- Test mocks: `vi.fn().mockImplementation(() => ({...}))` as a constructor **does not work reliably in Vitest 4** ("is not a constructor") — mock with an actual `class MockGroq { chat = { completions: { create: vi.fn()... } } }` instead (see `tests/pipeline/abridge.test.ts` for the working pattern). Mock the module as `{ __esModule: true, default: MockGroq }`.
+- `.env.local` variable: `ANTHROPIC_API_KEY` → `GROQ_API_KEY`
+- Chat experiment (Phase 12) "cheap/fast tier" → use a smaller Groq model (e.g. `llama-3.1-8b-instant`) instead of `claude-haiku-4-5`.
+
+- [x] **Step 1: Write the prompt template**
 
 ```typescript
 // pipeline/prompts/abridge.ts
 export function buildAbridgePrompt(chapterText: string, ratio: number): string {
   const targetPct = Math.round(ratio * 100);
-  return `You are abridging a chapter of a public-domain novel for a reading companion app. Condense the chapter to approximately ${targetPct}% of its original length.
+  const targetChars = Math.round(chapterText.length * ratio);
+  return `You are abridging a chapter of a public-domain novel for a reading companion app. Condense the chapter to approximately ${targetPct}% of its original length (roughly ${targetChars} characters — treat this as a hard budget, not a suggestion).
 
 Rules:
+- Apply the SAME compression ratio evenly across the whole chapter. Do not paraphrase the opening closely and then summarize later scenes more aggressively — every scene should feel equally condensed, not increasingly compressed toward the end.
+- Never convert direct dialogue into third-person indirect summary (e.g. never write "he told her what had happened" in place of what he actually said). If a scene is mostly dialogue, keep it as dialogue — cut surrounding narration and minor exchanges instead, not the dialogue itself.
 - Preserve plot events, character voice, tone, and key dialogue exactly as they occur — do not invent, reorder, or omit plot-relevant events.
 - Preserve at least one verbatim or near-verbatim line of distinctive dialogue per major scene where present.
 - Do not modernize language or add explanatory content not in the original.
@@ -451,20 +463,25 @@ ${chapterText}
 }
 ```
 
-- [ ] **Step 2: Write the failing test (mocked Claude call)**
+**Actual:** the first version (without the "apply evenly" / "never convert dialogue to summary" rules) passed the mocked test fine but failed the live eval below — see Step 6.
+
+- [x] **Step 2: Write the failing test (mocked Groq call)**
 
 ```typescript
 // tests/pipeline/abridge.test.ts
 import { describe, it, expect, vi } from 'vitest';
 import { abridgeChapter } from '../../pipeline/abridge';
 
-vi.mock('@anthropic-ai/sdk', () => ({
-  default: vi.fn().mockImplementation(() => ({
-    messages: {
-      create: vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'Condensed chapter text.' }] }),
-    },
-  })),
-}));
+vi.mock('groq-sdk', () => {
+  class MockGroq {
+    chat = {
+      completions: {
+        create: vi.fn().mockResolvedValue({ choices: [{ message: { content: 'Condensed chapter text.' } }] }),
+      },
+    };
+  }
+  return { __esModule: true, default: MockGroq };
+});
 
 describe('abridgeChapter', () => {
   it('returns condensed text from the model response', async () => {
@@ -474,55 +491,50 @@ describe('abridgeChapter', () => {
 });
 ```
 
-- [ ] **Step 3: Run test to verify it fails**
+- [x] **Step 3: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/abridge.test.ts`
 Expected: FAIL — `pipeline/abridge.ts` does not exist yet.
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 ```typescript
 // pipeline/abridge.ts
-import Anthropic from '@anthropic-ai/sdk';
+import Groq from 'groq-sdk';
 import { buildAbridgePrompt } from './prompts/abridge';
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
 export async function abridgeChapter(chapterText: string, ratio: number): Promise<string> {
-  const message = await anthropic.messages.create({
-    model: 'claude-sonnet-5',
+  const completion = await groq.chat.completions.create({
+    model: 'llama-3.3-70b-versatile',
     max_tokens: 4096,
     messages: [{ role: 'user', content: buildAbridgePrompt(chapterText, ratio) }],
   });
-  const block = message.content[0];
-  if (block.type !== 'text') throw new Error('Unexpected response block type from abridging call');
-  return block.text.trim();
+  const content = completion.choices[0]?.message?.content;
+  if (!content) throw new Error('Unexpected empty response from abridging call');
+  return content.trim();
 }
 ```
 
-- [ ] **Step 5: Run test to verify it passes**
+- [x] **Step 5: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/abridge.test.ts`
 Expected: PASS
 
-- [ ] **Step 6: Run live against one fast-test chapter and manually eval**
+- [x] **Step 6: Run live against one fast-test chapter and manually eval**
 
-```bash
-npx tsx -e "
-import('./pipeline/abridge').then(async ({ abridgeChapter }) => {
-  const original = 'paste one Jekyll and Hyde chapter here';
-  console.log(await abridgeChapter(original, 0.5));
-});
-"
-```
+Run: `npx tsx --env-file=.env.local <ad-hoc script fetching one real chapter and calling abridgeChapter>`
 
 Read the output side-by-side against the original chapter. Check: does it preserve Stevenson's voice and the chapter's key beats? This is the manual eval loop flagged as the #1 risk in Product Context §7 and Technical Spec §9 — do not proceed to Phase 4 until this reads as faithful, not hollowed-out, for all 3 fast-test books.
 
-- [ ] **Step 7: Commit**
+**Actual:** first pass on Jekyll and Hyde Chapter 1 ("Story of the Door") read faithfully for the first ~60%, then collapsed into flat third-person summary for the back half ("Mr. Enfield then told the story of how he had seen a man trample a child...") — exactly the hollowing-out risk the docs flag, and undershot the ratio (33% vs 50% target). Added the two rules above (even compression, never convert dialogue to indirect summary) and re-ran: voice stayed consistent end-to-end on re-test, direct quotes preserved throughout. Ratio still undershoots (~32% actual) — accepted as-is per explicit decision; voice fidelity was the higher-priority fix and ratio can be revisited later with more chapters/books as data. Only re-tested on this one chapter/book — Metamorphosis and The Yellow Wallpaper still need a manual read-through (carried into Phase 6's QA gate, which covers all 3 fast-test books before scaling).
+
+- [x] **Step 7: Commit**
 
 ```bash
-git add pipeline/abridge.ts pipeline/prompts/abridge.ts tests/pipeline/abridge.test.ts
-git commit -m "feat: add chapter abridging step with Claude"
+git add pipeline/abridge.ts pipeline/prompts/abridge.ts tests/pipeline/abridge.test.ts .env.local.example package.json package-lock.json
+git commit -m "feat: add chapter abridging step, switch LLM provider to Groq"
 ```
 
 ---
