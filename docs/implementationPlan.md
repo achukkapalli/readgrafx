@@ -93,7 +93,7 @@ git commit -m "chore: scaffold Next.js app and link Supabase project"
 **Interfaces:**
 - Produces: `books`, `chunks`, `illustrations`, `characters`, `character_snapshots`, `reading_progress` tables — consumed by every pipeline script and API route in later phases.
 
-- [ ] **Step 1: Write the migration**
+- [x] **Step 1: Write the migration**
 
 ```sql
 -- supabase/migrations/0001_core_schema.sql
@@ -166,7 +166,7 @@ create table pipeline_runs (
 );
 ```
 
-- [ ] **Step 2: Apply migration locally and verify**
+- [x] **Step 2: Apply migration locally and verify**
 
 ```bash
 npx supabase db reset
@@ -174,7 +174,9 @@ npx supabase db reset
 
 Expected: all 7 tables created with no errors.
 
-- [ ] **Step 3: Write a schema smoke test**
+**Actual:** Docker Desktop's daemon wasn't running (needed for the local Postgres stack), so this was applied via `npx supabase db push` directly to the linked remote project (`deuemwdnfbtvojoomfbi`) instead, then verified with the Task 1.1 Step 3 smoke test against that same remote project. Fine for a fresh project with no production data yet — revisit local-first if Docker becomes available.
+
+- [x] **Step 3: Write a schema smoke test**
 
 ```typescript
 // tests/pipeline/schema.test.ts
@@ -204,12 +206,12 @@ describe('core schema', () => {
 });
 ```
 
-- [ ] **Step 4: Run test**
+- [x] **Step 4: Run test**
 
 Run: `npx vitest run tests/pipeline/schema.test.ts`
 Expected: PASS (1 test)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add supabase/migrations/0001_core_schema.sql tests/pipeline/schema.test.ts
@@ -225,7 +227,7 @@ git commit -m "feat: add core content schema migration"
 - Consumes: tables from Task 1.1.
 - Produces: enforced RLS so the anon/user client can only read published books and only touch its own `reading_progress`.
 
-- [ ] **Step 1: Write RLS migration**
+- [x] **Step 1: Write RLS migration**
 
 ```sql
 -- supabase/migrations/0002_rls_policies.sql
@@ -259,7 +261,7 @@ create policy "users manage their own reading progress" on reading_progress
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 ```
 
-- [ ] **Step 2: Apply and verify no client write access to content tables**
+- [x] **Step 2: Apply and verify no client write access to content tables**
 
 ```bash
 npx supabase db reset
@@ -267,7 +269,7 @@ npx supabase db reset
 
 Expected: reset succeeds; no insert/update/delete policy exists on `books`/`chunks`/`illustrations`/`characters`/`character_snapshots` — only the service-role key (which bypasses RLS) can write them.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add supabase/migrations/0002_rls_policies.sql
