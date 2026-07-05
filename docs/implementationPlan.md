@@ -897,11 +897,11 @@ git commit -m "feat: add sequential text-so-far character extraction"
 **Interfaces:**
 - Produces: `generateImage(prompt: string): Promise<{ imageBuffer: Buffer; providerResponse: unknown }>` — consumed by Tasks 5.3 and 5.4.
 
-- [ ] **Step 1: Decide provider (blocking decision, not a code step)**
+- [x] **Step 1: Decide provider (blocking decision, not a code step)**
 
-Confirm with the user: Gemini/Imagen, Replicate (SDXL/Flux), or fal.ai. This plan assumes **Replicate** below as a concrete default — swap the implementation in Step 3 if a different provider is chosen; the `generateImage` interface stays the same either way.
+**Actual:** user chose **Gemini/Imagen**. While researching the current API (verified against installed SDK type declarations, not just docs, after an initial WebFetch produced a suspicious-looking API shape that turned out to be real but undocumented in my training data), found that Imagen proper is deprecated and shuts down **2026-08-17** — Google's docs point to the successor "Nano Banana" model family instead. Built against Nano Banana (`gemini-3.1-flash-image`) via the new **Interactions API** (`@google/genai` SDK, `ai.interactions.create()`), not the legacy Imagen `:predict` REST endpoint, so this doesn't need rebuilding in ~6 weeks. `generateImage`'s interface stays `{ imageBuffer, providerResponse }` as originally declared above — Gemini returns image bytes inline (`interaction.output_image.data`, base64), so there's no hosted `imageUrl` to fetch, unlike the Replicate example below.
 
-- [ ] **Step 2: Write the failing test (mocked HTTP)**
+- [x] **Step 2: Write the failing test (mocked HTTP)**
 
 ```typescript
 // tests/pipeline/imageProvider.test.ts
@@ -922,7 +922,9 @@ describe('generateImage', () => {
 });
 ```
 
-- [ ] **Step 3: Implement (Replicate example)**
+**Actual:** mocked `@google/genai`'s `GoogleGenAI` class (constructor-mock pattern, same as `groq-sdk` mocks elsewhere) instead of `global.fetch`, since the Gemini path uses an SDK, not raw REST. Asserted `imageBuffer.toString()` decodes correctly and `providerResponse` carries `output_image`, not an `output` URL array. See `tests/pipeline/imageProvider.test.ts` for the real version.
+
+- [x] **Step 3: Implement (Replicate example)**
 
 ```typescript
 // pipeline/lib/imageProvider.ts
@@ -944,17 +946,21 @@ export async function generateImage(prompt: string): Promise<{ imageUrl: string;
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+**Actual:** implemented with `@google/genai`'s `GoogleGenAI({ apiKey: process.env.IMAGE_API_KEY })` and `ai.interactions.create({ model: 'gemini-3.1-flash-image', input: prompt })`, returning `Buffer.from(interaction.output_image.data, 'base64')` — no `fetch()` call at all, since the SDK handles the HTTP layer and returns bytes inline rather than a URL. Field name (`output_image.data`) verified against the installed package's `.d.ts`, not just documentation.
+
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/imageProvider.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add pipeline/lib/imageProvider.ts tests/pipeline/imageProvider.test.ts
 git commit -m "feat: add image generation provider wrapper"
 ```
+
+**Actual:** committed as `1b0c70f`.
 
 ### Task 5.2: Scene extraction
 
@@ -967,7 +973,7 @@ git commit -m "feat: add image generation provider wrapper"
 - Consumes: key-moment chunk + preceding text + known character descriptions (Tasks 4.2, 4.3).
 - Produces: `extractScene(input): Promise<SceneJson>` where `SceneJson = { setting: string; charactersPresent: string[]; mood: string; keyVisualAction: string; lighting: string }` — consumed by Task 5.3.
 
-- [ ] **Step 1: Write the prompt**
+- [x] **Step 1: Write the prompt**
 
 ```typescript
 // pipeline/prompts/extractScene.ts
@@ -992,7 +998,7 @@ Respond as JSON only: {"setting": string, "charactersPresent": string[], "mood":
 }
 ```
 
-- [ ] **Step 2: Write the failing test (mocked)**
+- [x] **Step 2: Write the failing test (mocked)**
 
 ```typescript
 // tests/pipeline/extractScene.test.ts
@@ -1019,12 +1025,14 @@ describe('extractScene', () => {
 });
 ```
 
-- [ ] **Step 3: Run test to verify it fails**
+**Actual:** written against `groq-sdk` per the Phase 3 permanent provider switch, not `@anthropic-ai/sdk`. Same `class MockGroq { chat = { completions: { create: vi.fn()... } } }` pattern as prior Groq tests.
+
+- [x] **Step 3: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/extractScene.test.ts`
 Expected: FAIL
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 ```typescript
 // pipeline/extractScene.ts
@@ -1047,17 +1055,21 @@ export async function extractScene(chunkText: string, precedingContext: string, 
 }
 ```
 
-- [ ] **Step 5: Run test to verify it passes**
+**Actual:** implemented against `groq-sdk` (`groq.chat.completions.create({ model: 'llama-3.3-70b-versatile', ... })`, reading `completion.choices[0]?.message?.content`) instead of the Anthropic client shown above. Logic otherwise identical.
+
+- [x] **Step 5: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/extractScene.test.ts`
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add pipeline/extractScene.ts pipeline/prompts/extractScene.ts tests/pipeline/extractScene.test.ts
 git commit -m "feat: add scene extraction step"
 ```
+
+**Actual:** committed as `b0fa64c`.
 
 ### Task 5.3: Illustration generation + storage upload
 
@@ -1069,7 +1081,7 @@ git commit -m "feat: add scene extraction step"
 - Consumes: `SceneJson` (Task 5.2), `generateImage()` (Task 5.1).
 - Produces: `assembleImagePrompt(scene, characterDescriptions, artStyle): string` (pure function) and `generateAndStoreIllustration(...): Promise<{illustrationId: string}>` inserting into `illustrations` table.
 
-- [ ] **Step 1: Write the failing test for prompt assembly (pure function, no mocks needed)**
+- [x] **Step 1: Write the failing test for prompt assembly (pure function, no mocks needed)**
 
 ```typescript
 // tests/pipeline/generateIllustrations.test.ts
@@ -1090,12 +1102,12 @@ describe('assembleImagePrompt', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/generateIllustrations.test.ts`
 Expected: FAIL
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```typescript
 // pipeline/generateIllustrations.ts
@@ -1151,23 +1163,29 @@ export async function generateAndStoreIllustration(
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+**Actual:** two deviations. (1) Consumes `imageBuffer` directly from Task 5.1's `generateImage()` instead of `imageUrl` — no `fetch(imageUrl)` roundtrip, since Gemini returns bytes inline. (2) `provider_response` stores only `{ id, model, status, created }` from the interaction, not the full object — the plan's `providerResponse: json` was safe for Replicate (a small metadata object with a URL), but the Gemini interaction's `steps`/`output_image` embed the same base64 bytes already written to Storage, so storing the whole thing would duplicate every image into Postgres.
+
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/generateIllustrations.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: Create the `illustrations` storage bucket**
+- [x] **Step 5: Create the `illustrations` storage bucket**
 
 ```bash
 npx supabase storage buckets create illustrations --public
 ```
 
-- [ ] **Step 6: Commit**
+**Actual:** this command no longer exists — the installed Supabase CLI (2.109.0) dropped `storage buckets create`; `storage` now only exposes `ls/cp/mv/rm`. Created the bucket instead via a SQL migration (`supabase/migrations/0003_illustrations_bucket.sql`, `insert into storage.buckets (id, name, public) values ('illustrations', 'illustrations', true)`), applied with `npx supabase db push` (same Docker-unavailable path as Phase 1). Verified with `npx supabase --experimental storage ls`.
+
+- [x] **Step 6: Commit**
 
 ```bash
 git add pipeline/generateIllustrations.ts tests/pipeline/generateIllustrations.test.ts
 git commit -m "feat: add illustration generation and storage upload"
 ```
+
+**Actual:** committed as `8583bd7` (also includes the `0003_illustrations_bucket.sql` migration).
 
 ### Task 5.4: Portrait generation
 
@@ -1178,7 +1196,7 @@ git commit -m "feat: add illustration generation and storage upload"
 - Consumes: `character_snapshots` rows (Task 4.3), `generateImage()` (Task 5.1).
 - Produces: updates `character_snapshots.portrait_url`.
 
-- [ ] **Step 1: Implement (reuses `generateImage`, same pattern as Task 5.3, no new prompt-assembly logic needed — description IS the prompt)**
+- [x] **Step 1: Implement (reuses `generateImage`, same pattern as Task 5.3, no new prompt-assembly logic needed — description IS the prompt)**
 
 ```typescript
 // pipeline/generatePortraits.ts
@@ -1201,18 +1219,24 @@ export async function generatePortraitForSnapshot(snapshotId: string, characterN
 }
 ```
 
-- [ ] **Step 2: Create the `portraits` bucket**
+**Actual:** consumes `imageBuffer` directly from `generateImage()`, same deviation as Task 5.3 — no `fetch(imageUrl)` needed.
+
+- [x] **Step 2: Create the `portraits` bucket**
 
 ```bash
 npx supabase storage buckets create portraits --public
 ```
 
-- [ ] **Step 3: Commit**
+**Actual:** same CLI-command deviation as Task 5.3 — created via `supabase/migrations/0004_portraits_bucket.sql` and `npx supabase db push`, verified with `npx supabase --experimental storage ls`.
+
+- [x] **Step 3: Commit**
 
 ```bash
 git add pipeline/generatePortraits.ts
 git commit -m "feat: add character portrait generation"
 ```
+
+**Actual:** committed as `561b86f` (also includes the `0004_portraits_bucket.sql` migration).
 
 ### Task 5.5: Orchestration + publish flag
 
@@ -1223,7 +1247,7 @@ git commit -m "feat: add character portrait generation"
 - Consumes: every function from Phases 2-5.
 - Produces: a single `npx tsx pipeline/run.ts <bookId>` command that runs the full sequence and flips `is_published = true` only on full success.
 
-- [ ] **Step 1: Implement**
+- [x] **Step 1: Implement**
 
 ```typescript
 // pipeline/run.ts
@@ -1294,6 +1318,8 @@ if (require.main === module) {
 
 **Note:** `ingest.ts` (Phase 2) currently returns chapters in-memory without persisting raw chapter text — add a transient `raw_chapters` staging table or pass `--url` to `run.ts` to re-fetch+strip inline before abridging, so `run.ts` can be invoked standalone per book without re-running `ingest.ts` separately.
 
+**Actual:** resolved without a schema change or CLI flag — `run.ts` looks up `source_url`, `art_style`, and `abridgment_ratio` from the book row itself (already stored by `ingest.ts`), then re-fetches and re-splits via the existing `splitIntoChapters()`. `runPipelineForBook(bookId)` takes only a `bookId`, matching the plan's stated `Usage: npx tsx pipeline/run.ts <bookId>` exactly, rather than the `(bookId, rawChapters, artStyle)` signature shown in the code above. Also uses `book.abridgment_ratio` from the row instead of hardcoding `0.5` again. Code committed as `f0daa61`; typechecks clean and the rest of the suite (9 files, 13 tests) still passes.
+
 - [ ] **Step 2: Run end-to-end for the 3 fast-test books**
 
 ```bash
@@ -1305,12 +1331,16 @@ npx tsx pipeline/run.ts <jekyll-hyde-book-id>
 
 Expected: each book ends with `is_published = true`, has chunks, 1-3 illustrations per chapter, and at least one character with a portrait.
 
-- [ ] **Step 3: Commit**
+**Held pending explicit go-ahead:** this step means real Groq + Gemini API spend and actually flipping `is_published = true` on live rows in the linked Supabase project — deliberately not run without the user confirming first (see Phase 6, which is exactly this manual QA gate).
+
+- [x] **Step 3: Commit**
 
 ```bash
 git add pipeline/run.ts
 git commit -m "feat: add full pipeline orchestration with publish gate"
 ```
+
+**Actual:** committed as `f0daa61` with message "feat: add pipeline orchestration and publish flag" (code committed ahead of the live end-to-end run, since Step 2 is being held for go-ahead).
 
 ---
 
