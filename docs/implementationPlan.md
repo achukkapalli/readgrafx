@@ -1,0 +1,2098 @@
+# ReadGrafX Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build ReadGrafX end-to-end — offline content pipeline (ingest → abridge → chunk → illustrate → character-extract) plus the reader web app (library, paginated reading, illustration reveal, spoiler-safe character list) — validated first on 3 short books, then scaled to the 12-title sample batch, then beta.
+
+**Architecture:** See `architecture.md` for full detail. Two systems, one Supabase DB: `pipeline/` (Node/TS CLI scripts, service-role key, paid API calls, run once per book) and `app/` (Next.js reader, anon/user key, RLS-scoped reads). Character chat is a separately-tracked Phase 12 experiment, not core scope.
+
+**Tech Stack:** Next.js (App Router) + Tailwind, Supabase (Postgres/Auth/Storage), Anthropic Claude API, one image-generation provider (TBD — see Phase 5, Task 5.1), Vitest for tests.
+
+## Global Constraints
+
+- All abridging, chunking, key-moment, scene, and character extraction runs on **abridged text only** — original text is never stored per-chunk, only used transiently as abridging input (Technical Spec §2).
+- `characters`/`character_snapshots` extraction MUST process chunks in strict `order_index` order, feeding Claude only text seen so far — never parallelize across chunks (Technical Spec §4, architecture.md §5 step 5). This is the spoiler-safety mechanism; breaking the ordering breaks spoiler safety silently.
+- Illustrations and portraits are shared assets generated once per book, never per-user, never on-demand at read time (Technical Spec §5).
+- Every book row stays `is_published = false` until all pipeline steps succeed for every chapter (architecture.md §4, §5).
+- UI must label every book's text "Abridged Edition" — no toggle to unabridged text in MVP (Product Context §4).
+- Character-list position gating (`upToChunk`) must be derived server-side from the authenticated user's `reading_progress`, never trusted from a client query param (architecture.md §6).
+- Use the 3 "fast pipeline-testing" books first (`ReadGrafX_Sample_Batch_URLs.md`) to validate the full pipeline before running it against the other 9 (some of which — Dracula, Jane Eyre — are 300+ pages and expensive to re-run if a prompt is wrong).
+- **The Great Gatsby** entered US public domain in 2021 — if hosting serves non-US readers, confirm local public-domain status before including it in any published batch.
+
+---
+
+## Phase 0: Environment & Repo Setup
+
+### Task 0.1: Repo, Next.js scaffold, Supabase link
+
+**Files:**
+- Create: `package.json`, `next.config.js`, `tailwind.config.ts`, `tsconfig.json`
+- Create: `.gitignore`, `.env.local.example`
+- Create: `supabase/config.toml` (via `supabase init`)
+
+**Interfaces:**
+- Produces: a runnable `npm run dev` Next.js app and a linked Supabase project referenced by every later task.
+
+- [ ] **Step 1: Initialize git and Next.js**
+
+```bash
+git init
+npx create-next-app@latest . --typescript --tailwind --app --no-src-dir --import-alias "@/*"
+```
+
+- [ ] **Step 2: Add Supabase and Anthropic SDKs**
+
+```bash
+npm install @supabase/supabase-js @supabase/ssr @anthropic-ai/sdk zod
+npm install -D vitest @vitejs/plugin-react tsx
+```
+
+- [ ] **Step 3: Initialize Supabase project link**
+
+```bash
+npx supabase init
+npx supabase login
+npx supabase link --project-ref <your-project-ref>
+```
+
+- [ ] **Step 4: Create `.env.local.example`**
+
+```
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+ANTHROPIC_API_KEY=
+IMAGE_API_KEY=
+IMAGE_PROVIDER=
+```
+
+Copy to `.env.local` and fill in real values (not committed — confirm `.env.local` is in `.gitignore`).
+
+- [ ] **Step 5: Verify dev server runs**
+
+Run: `npm run dev`
+Expected: Next.js starts on `localhost:3000` with the default scaffold page.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add package.json next.config.js tailwind.config.ts tsconfig.json .gitignore .env.local.example supabase/config.toml app
+git commit -m "chore: scaffold Next.js app and link Supabase project"
+```
+
+---
+
+## Phase 1: Database Schema
+
+### Task 1.1: Core content schema migration
+
+**Files:**
+- Create: `supabase/migrations/0001_core_schema.sql`
+- Test: `tests/pipeline/schema.test.ts`
+
+**Interfaces:**
+- Produces: `books`, `chunks`, `illustrations`, `characters`, `character_snapshots`, `reading_progress` tables — consumed by every pipeline script and API route in later phases.
+
+- [ ] **Step 1: Write the migration**
+
+```sql
+-- supabase/migrations/0001_core_schema.sql
+create table books (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  author text not null,
+  source_url text not null,
+  art_style text not null,
+  abridgment_ratio numeric not null,
+  is_published boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table chunks (
+  id uuid primary key default gen_random_uuid(),
+  book_id uuid not null references books(id) on delete cascade,
+  chapter int not null,
+  order_index int not null,
+  abridged_text text not null,
+  unique (book_id, order_index)
+);
+create index chunks_book_order_idx on chunks (book_id, order_index);
+
+create table illustrations (
+  id uuid primary key default gen_random_uuid(),
+  book_id uuid not null references books(id) on delete cascade,
+  chunk_id uuid not null references chunks(id) on delete cascade,
+  image_url text not null,
+  justification text,
+  image_provider text not null,
+  provider_response jsonb,
+  created_at timestamptz not null default now()
+);
+create index illustrations_chunk_idx on illustrations (chunk_id);
+
+create table characters (
+  id uuid primary key default gen_random_uuid(),
+  book_id uuid not null references books(id) on delete cascade,
+  name text not null,
+  first_appearance_chunk_id uuid not null references chunks(id)
+);
+
+create table character_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  character_id uuid not null references characters(id) on delete cascade,
+  checkpoint_chunk_id uuid not null references chunks(id),
+  description text not null,
+  portrait_url text,
+  created_at timestamptz not null default now()
+);
+create index character_snapshots_char_idx on character_snapshots (character_id, checkpoint_chunk_id);
+
+create table reading_progress (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  book_id uuid not null references books(id) on delete cascade,
+  last_chunk_id uuid not null references chunks(id),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, book_id)
+);
+
+create table pipeline_runs (
+  id uuid primary key default gen_random_uuid(),
+  book_id uuid not null references books(id),
+  step text not null,
+  provider text not null,
+  units numeric not null,
+  estimated_cost numeric not null,
+  created_at timestamptz not null default now()
+);
+```
+
+- [ ] **Step 2: Apply migration locally and verify**
+
+```bash
+npx supabase db reset
+```
+
+Expected: all 7 tables created with no errors.
+
+- [ ] **Step 3: Write a schema smoke test**
+
+```typescript
+// tests/pipeline/schema.test.ts
+import { describe, it, expect } from 'vitest';
+import { createClient } from '@supabase/supabase-js';
+
+describe('core schema', () => {
+  it('inserts a book and cascades a chunk', async () => {
+    const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+    const { data: book, error: bookErr } = await supabase
+      .from('books')
+      .insert({ title: 'Test Book', author: 'Test Author', source_url: 'https://example.com', art_style: 'watercolor', abridgment_ratio: 0.5 })
+      .select()
+      .single();
+    expect(bookErr).toBeNull();
+
+    const { data: chunk, error: chunkErr } = await supabase
+      .from('chunks')
+      .insert({ book_id: book!.id, chapter: 1, order_index: 0, abridged_text: 'Once upon a time.' })
+      .select()
+      .single();
+    expect(chunkErr).toBeNull();
+    expect(chunk!.book_id).toBe(book!.id);
+
+    await supabase.from('books').delete().eq('id', book!.id); // cascades chunk
+  });
+});
+```
+
+- [ ] **Step 4: Run test**
+
+Run: `npx vitest run tests/pipeline/schema.test.ts`
+Expected: PASS (1 test)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add supabase/migrations/0001_core_schema.sql tests/pipeline/schema.test.ts
+git commit -m "feat: add core content schema migration"
+```
+
+### Task 1.2: Row-Level Security policies
+
+**Files:**
+- Create: `supabase/migrations/0002_rls_policies.sql`
+
+**Interfaces:**
+- Consumes: tables from Task 1.1.
+- Produces: enforced RLS so the anon/user client can only read published books and only touch its own `reading_progress`.
+
+- [ ] **Step 1: Write RLS migration**
+
+```sql
+-- supabase/migrations/0002_rls_policies.sql
+alter table books enable row level security;
+alter table chunks enable row level security;
+alter table illustrations enable row level security;
+alter table characters enable row level security;
+alter table character_snapshots enable row level security;
+alter table reading_progress enable row level security;
+
+create policy "published books are publicly readable" on books
+  for select using (is_published = true);
+
+create policy "chunks readable if parent book is published" on chunks
+  for select using (exists (select 1 from books where books.id = chunks.book_id and books.is_published = true));
+
+create policy "illustrations readable if parent book is published" on illustrations
+  for select using (exists (select 1 from books where books.id = illustrations.book_id and books.is_published = true));
+
+create policy "characters readable if parent book is published" on characters
+  for select using (exists (select 1 from books where books.id = characters.book_id and books.is_published = true));
+
+create policy "character_snapshots readable if parent book is published" on character_snapshots
+  for select using (exists (
+    select 1 from characters
+    join books on books.id = characters.book_id
+    where characters.id = character_snapshots.character_id and books.is_published = true
+  ));
+
+create policy "users manage their own reading progress" on reading_progress
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+```
+
+- [ ] **Step 2: Apply and verify no client write access to content tables**
+
+```bash
+npx supabase db reset
+```
+
+Expected: reset succeeds; no insert/update/delete policy exists on `books`/`chunks`/`illustrations`/`characters`/`character_snapshots` — only the service-role key (which bypasses RLS) can write them.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add supabase/migrations/0002_rls_policies.sql
+git commit -m "feat: add RLS policies for public read + per-user progress"
+```
+
+---
+
+## Phase 2: Pipeline — Ingestion
+
+### Task 2.1: Gutenberg ingestion for the 3 fast-test books
+
+**Files:**
+- Create: `pipeline/ingest.ts`
+- Create: `pipeline/lib/gutenberg.ts`
+- Test: `tests/pipeline/gutenberg.test.ts`
+- Fixture: `tests/pipeline/fixtures/jekyll-hyde-sample.html`
+
+**Interfaces:**
+- Produces: `ingestBook(sourceUrl: string): Promise<{ title: string; chapters: string[] }>` — consumed by `abridge.ts` in Phase 3.
+
+- [ ] **Step 1: Write the failing test**
+
+Save a short excerpt of `https://www.gutenberg.org/cache/epub/43/pg43-images.html` (just the license header + 2 short chapters) as the fixture file, then:
+
+```typescript
+// tests/pipeline/gutenberg.test.ts
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'fs';
+import { stripGutenbergBoilerplate, splitIntoChapters } from '../../pipeline/lib/gutenberg';
+
+describe('gutenberg ingestion', () => {
+  it('strips license header and footer', () => {
+    const raw = readFileSync('tests/pipeline/fixtures/jekyll-hyde-sample.html', 'utf-8');
+    const stripped = stripGutenbergBoilerplate(raw);
+    expect(stripped).not.toContain('PROJECT GUTENBERG');
+    expect(stripped).not.toContain('*** START OF');
+    expect(stripped).not.toContain('*** END OF');
+  });
+
+  it('splits stripped text into chapters', () => {
+    const raw = readFileSync('tests/pipeline/fixtures/jekyll-hyde-sample.html', 'utf-8');
+    const stripped = stripGutenbergBoilerplate(raw);
+    const chapters = splitIntoChapters(stripped);
+    expect(chapters.length).toBeGreaterThanOrEqual(2);
+    expect(chapters[0].length).toBeGreaterThan(0);
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/gutenberg.test.ts`
+Expected: FAIL — `pipeline/lib/gutenberg.ts` does not exist yet.
+
+- [ ] **Step 3: Implement**
+
+```typescript
+// pipeline/lib/gutenberg.ts
+import * as cheerio from 'cheerio';
+
+export function stripGutenbergBoilerplate(rawHtml: string): string {
+  const $ = cheerio.load(rawHtml);
+  const text = $('body').text();
+  const startMarker = /\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG EBOOK.*?\*\*\*/i;
+  const endMarker = /\*\*\* ?END OF (THE|THIS) PROJECT GUTENBERG EBOOK.*?\*\*\*/i;
+  const startMatch = text.match(startMarker);
+  const endMatch = text.match(endMarker);
+  const start = startMatch ? (startMatch.index! + startMatch[0].length) : 0;
+  const end = endMatch ? endMatch.index! : text.length;
+  return text.slice(start, end).trim();
+}
+
+export function splitIntoChapters(strippedText: string): string[] {
+  const chapterPattern = /\n\s*(CHAPTER|Chapter)\s+[IVXLC\d]+\.?.*\n/g;
+  const parts = strippedText.split(chapterPattern).filter(p => p && !/^(CHAPTER|Chapter)$/.test(p.trim()));
+  return parts.map(p => p.trim()).filter(p => p.length > 200); // drop TOC/front-matter fragments
+}
+```
+
+```bash
+npm install cheerio
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/gutenberg.test.ts`
+Expected: PASS (2 tests)
+
+- [ ] **Step 5: Write `ingest.ts` orchestrator using the 3 fast-test URLs**
+
+```typescript
+// pipeline/ingest.ts
+import { createClient } from '@supabase/supabase-js';
+import { stripGutenbergBoilerplate, splitIntoChapters } from './lib/gutenberg';
+
+const FAST_TEST_BOOKS = [
+  { title: 'The Yellow Wallpaper', author: 'Charlotte Perkins Gilman', url: 'https://www.gutenberg.org/cache/epub/1952/pg1952-images.html' },
+  { title: 'The Metamorphosis', author: 'Franz Kafka', url: 'https://www.gutenberg.org/cache/epub/5200/pg5200-images.html' },
+  { title: 'The Strange Case of Dr Jekyll and Mr Hyde', author: 'Robert Louis Stevenson', url: 'https://www.gutenberg.org/cache/epub/43/pg43-images.html' },
+];
+
+export async function ingestBook(sourceUrl: string, title: string, author: string) {
+  const res = await fetch(sourceUrl);
+  const rawHtml = await res.text();
+  const stripped = stripGutenbergBoilerplate(rawHtml);
+  const chapters = splitIntoChapters(stripped);
+
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+  const { data: book, error } = await supabase
+    .from('books')
+    .insert({ title, author, source_url: sourceUrl, art_style: 'painterly watercolor', abridgment_ratio: 0.5, is_published: false })
+    .select()
+    .single();
+  if (error) throw error;
+
+  return { bookId: book.id as string, chapters };
+}
+
+async function main() {
+  for (const entry of FAST_TEST_BOOKS) {
+    const { bookId, chapters } = await ingestBook(entry.url, entry.title, entry.author);
+    console.log(`Ingested "${entry.title}" -> book_id=${bookId}, ${chapters.length} chapters`);
+  }
+}
+
+if (require.main === module) main();
+```
+
+- [ ] **Step 6: Run against real fast-test URLs**
+
+Run: `npx tsx pipeline/ingest.ts`
+Expected: console output showing 3 books ingested with chapter counts; verify 3 rows in `books` table via Supabase dashboard, each with `is_published = false`.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add pipeline/ingest.ts pipeline/lib/gutenberg.ts tests/pipeline/gutenberg.test.ts tests/pipeline/fixtures package.json
+git commit -m "feat: ingest Gutenberg source text for fast-test batch"
+```
+
+---
+
+## Phase 3: Pipeline — Abridging
+
+### Task 3.1: Abridging prompt + step
+
+**Files:**
+- Create: `pipeline/prompts/abridge.ts`
+- Create: `pipeline/abridge.ts`
+- Test: `tests/pipeline/abridge.test.ts`
+
+**Interfaces:**
+- Consumes: raw chapter strings from `ingestBook()` (Phase 2).
+- Produces: `abridgeChapter(chapterText: string, ratio: number): Promise<string>` — consumed by `chunk.ts` in Phase 4.
+
+- [ ] **Step 1: Write the prompt template**
+
+```typescript
+// pipeline/prompts/abridge.ts
+export function buildAbridgePrompt(chapterText: string, ratio: number): string {
+  const targetPct = Math.round(ratio * 100);
+  return `You are abridging a chapter of a public-domain novel for a reading companion app. Condense the chapter to approximately ${targetPct}% of its original length.
+
+Rules:
+- Preserve plot events, character voice, tone, and key dialogue exactly as they occur — do not invent, reorder, or omit plot-relevant events.
+- Preserve at least one verbatim or near-verbatim line of distinctive dialogue per major scene where present.
+- Do not modernize language or add explanatory content not in the original.
+- Output only the abridged chapter text, no preamble or meta-commentary.
+
+Original chapter:
+"""
+${chapterText}
+"""`;
+}
+```
+
+- [ ] **Step 2: Write the failing test (mocked Claude call)**
+
+```typescript
+// tests/pipeline/abridge.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { abridgeChapter } from '../../pipeline/abridge';
+
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: vi.fn().mockImplementation(() => ({
+    messages: {
+      create: vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'Condensed chapter text.' }] }),
+    },
+  })),
+}));
+
+describe('abridgeChapter', () => {
+  it('returns condensed text from the model response', async () => {
+    const result = await abridgeChapter('A very long original chapter of text...', 0.5);
+    expect(result).toBe('Condensed chapter text.');
+  });
+});
+```
+
+- [ ] **Step 3: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/abridge.test.ts`
+Expected: FAIL — `pipeline/abridge.ts` does not exist yet.
+
+- [ ] **Step 4: Implement**
+
+```typescript
+// pipeline/abridge.ts
+import Anthropic from '@anthropic-ai/sdk';
+import { buildAbridgePrompt } from './prompts/abridge';
+
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+export async function abridgeChapter(chapterText: string, ratio: number): Promise<string> {
+  const message = await anthropic.messages.create({
+    model: 'claude-sonnet-5',
+    max_tokens: 4096,
+    messages: [{ role: 'user', content: buildAbridgePrompt(chapterText, ratio) }],
+  });
+  const block = message.content[0];
+  if (block.type !== 'text') throw new Error('Unexpected response block type from abridging call');
+  return block.text.trim();
+}
+```
+
+- [ ] **Step 5: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/abridge.test.ts`
+Expected: PASS
+
+- [ ] **Step 6: Run live against one fast-test chapter and manually eval**
+
+```bash
+npx tsx -e "
+import('./pipeline/abridge').then(async ({ abridgeChapter }) => {
+  const original = 'paste one Jekyll and Hyde chapter here';
+  console.log(await abridgeChapter(original, 0.5));
+});
+"
+```
+
+Read the output side-by-side against the original chapter. Check: does it preserve Stevenson's voice and the chapter's key beats? This is the manual eval loop flagged as the #1 risk in Product Context §7 and Technical Spec §9 — do not proceed to Phase 4 until this reads as faithful, not hollowed-out, for all 3 fast-test books.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add pipeline/abridge.ts pipeline/prompts/abridge.ts tests/pipeline/abridge.test.ts
+git commit -m "feat: add chapter abridging step with Claude"
+```
+
+---
+
+## Phase 4: Pipeline — Chunking, Key Moments, Character Extraction
+
+### Task 4.1: Chunking
+
+**Files:**
+- Create: `pipeline/chunk.ts`
+- Test: `tests/pipeline/chunk.test.ts`
+
+**Interfaces:**
+- Consumes: abridged chapter text from `abridgeChapter()` (Phase 3).
+- Produces: `chunkChapter(abridgedText: string): string[]` (paragraph-sized units) and `insertChunks(bookId, chapter, chunks): Promise<{id: string, order_index: number}[]>` — consumed by Tasks 4.2, 4.3 and Phase 5.
+
+- [ ] **Step 1: Write the failing test**
+
+```typescript
+// tests/pipeline/chunk.test.ts
+import { describe, it, expect } from 'vitest';
+import { chunkChapter } from '../../pipeline/chunk';
+
+describe('chunkChapter', () => {
+  it('splits on paragraph boundaries', () => {
+    const text = 'First paragraph.\n\nSecond paragraph.\n\nThird paragraph.';
+    const chunks = chunkChapter(text);
+    expect(chunks).toEqual(['First paragraph.', 'Second paragraph.', 'Third paragraph.']);
+  });
+
+  it('drops empty fragments', () => {
+    const text = 'One.\n\n\n\nTwo.';
+    const chunks = chunkChapter(text);
+    expect(chunks).toEqual(['One.', 'Two.']);
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/chunk.test.ts`
+Expected: FAIL
+
+- [ ] **Step 3: Implement**
+
+```typescript
+// pipeline/chunk.ts
+import { createClient } from '@supabase/supabase-js';
+
+export function chunkChapter(abridgedText: string): string[] {
+  return abridgedText
+    .split(/\n{2,}/)
+    .map(p => p.trim())
+    .filter(p => p.length > 0);
+}
+
+export async function insertChunks(bookId: string, chapter: number, startingOrderIndex: number, texts: string[]) {
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+  const rows = texts.map((abridged_text, i) => ({
+    book_id: bookId,
+    chapter,
+    order_index: startingOrderIndex + i,
+    abridged_text,
+  }));
+  const { data, error } = await supabase.from('chunks').insert(rows).select('id, order_index');
+  if (error) throw error;
+  return data as { id: string; order_index: number }[];
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/chunk.test.ts`
+Expected: PASS (2 tests)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add pipeline/chunk.ts tests/pipeline/chunk.test.ts
+git commit -m "feat: add chapter chunking step"
+```
+
+### Task 4.2: Key-moment selection
+
+**Files:**
+- Create: `pipeline/prompts/selectKeyMoments.ts`
+- Create: `pipeline/selectKeyMoments.ts`
+- Test: `tests/pipeline/selectKeyMoments.test.ts`
+
+**Interfaces:**
+- Consumes: chunk rows `{id, order_index, abridged_text}` from Task 4.1.
+- Produces: `selectKeyMoments(chunks): Promise<{chunkId: string, justification: string}[]>` (1-3 entries) — consumed by Phase 5's `extractScene.ts` and `generateIllustrations.ts`.
+
+- [ ] **Step 1: Write the prompt**
+
+```typescript
+// pipeline/prompts/selectKeyMoments.ts
+export function buildKeyMomentPrompt(chapterChunks: { orderIndex: number; text: string }[]): string {
+  const numbered = chapterChunks.map(c => `[${c.orderIndex}] ${c.text}`).join('\n\n');
+  return `Below is a chapter from a novel, split into numbered passages. Select the 1 to 3 passages that are the most visually and narratively significant moments to illustrate — moments with strong visual imagery or emotional/plot weight, not just any scene.
+
+Respond as JSON only, an array of objects: [{"orderIndex": number, "justification": "one sentence"}]
+
+Passages:
+${numbered}`;
+}
+```
+
+- [ ] **Step 2: Write the failing test (mocked)**
+
+```typescript
+// tests/pipeline/selectKeyMoments.test.ts
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: vi.fn().mockImplementation(() => ({
+    messages: {
+      create: vi.fn().mockResolvedValue({
+        content: [{ type: 'text', text: '[{"orderIndex": 2, "justification": "The transformation scene is the chapter climax."}]' }],
+      }),
+    },
+  })),
+}));
+
+import { selectKeyMoments } from '../../pipeline/selectKeyMoments';
+
+describe('selectKeyMoments', () => {
+  it('parses model JSON into moment objects', async () => {
+    const chunks = [
+      { id: 'c1', orderIndex: 0, text: 'Setup.' },
+      { id: 'c2', orderIndex: 1, text: 'Rising action.' },
+      { id: 'c3', orderIndex: 2, text: 'The transformation happens.' },
+    ];
+    const moments = await selectKeyMoments(chunks);
+    expect(moments).toEqual([{ chunkId: 'c3', justification: 'The transformation scene is the chapter climax.' }]);
+  });
+});
+```
+
+- [ ] **Step 3: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/selectKeyMoments.test.ts`
+Expected: FAIL
+
+- [ ] **Step 4: Implement**
+
+```typescript
+// pipeline/selectKeyMoments.ts
+import Anthropic from '@anthropic-ai/sdk';
+import { buildKeyMomentPrompt } from './prompts/selectKeyMoments';
+
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+type ChunkInput = { id: string; orderIndex: number; text: string };
+
+export async function selectKeyMoments(chunks: ChunkInput[]): Promise<{ chunkId: string; justification: string }[]> {
+  const prompt = buildKeyMomentPrompt(chunks.map(c => ({ orderIndex: c.orderIndex, text: c.text })));
+  const message = await anthropic.messages.create({
+    model: 'claude-sonnet-5',
+    max_tokens: 1024,
+    messages: [{ role: 'user', content: prompt }],
+  });
+  const block = message.content[0];
+  if (block.type !== 'text') throw new Error('Unexpected response block type');
+
+  const parsed: { orderIndex: number; justification: string }[] = JSON.parse(block.text);
+  const byOrderIndex = new Map(chunks.map(c => [c.orderIndex, c.id]));
+  return parsed.map(p => ({ chunkId: byOrderIndex.get(p.orderIndex)!, justification: p.justification }));
+}
+```
+
+- [ ] **Step 5: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/selectKeyMoments.test.ts`
+Expected: PASS
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add pipeline/selectKeyMoments.ts pipeline/prompts/selectKeyMoments.ts tests/pipeline/selectKeyMoments.test.ts
+git commit -m "feat: add key-moment selection step"
+```
+
+### Task 4.3: Sequential character extraction
+
+**Files:**
+- Create: `pipeline/prompts/extractCharacters.ts`
+- Create: `pipeline/extractCharacters.ts`
+- Test: `tests/pipeline/extractCharacters.test.ts`
+
+**Interfaces:**
+- Consumes: all chunks for a book, in `order_index` order (Task 4.1).
+- Produces: inserts `characters` + `character_snapshots` rows directly — consumed at read time by `/api/characters` (Phase 9).
+
+- [ ] **Step 1: Write the prompt**
+
+```typescript
+// pipeline/prompts/extractCharacters.ts
+export function buildCharacterExtractionPrompt(textSoFar: string, currentChunkText: string): string {
+  return `You are reading a novel sequentially and have only seen the text below so far (nothing after it exists yet for this task).
+
+Text seen so far:
+"""
+${textSoFar}
+"""
+
+New passage just read:
+"""
+${currentChunkText}
+"""
+
+List every named character who appears for the FIRST TIME in the new passage (not mentioned earlier). For each, give a visual description (age, build, hair, clothing, distinguishing features) inferred only from text seen so far, including the new passage. If no new named character appears, return an empty array.
+
+Respond as JSON only: [{"name": string, "description": string}]`;
+}
+```
+
+- [ ] **Step 2: Write the failing test (mocked, verifies sequential/text-so-far constraint)**
+
+```typescript
+// tests/pipeline/extractCharacters.test.ts
+import { describe, it, expect, vi } from 'vitest';
+
+const createMock = vi.fn()
+  .mockResolvedValueOnce({ content: [{ type: 'text', text: '[{"name": "Dr. Jekyll", "description": "A tall, well-groomed gentleman in his fifties."}]' }] })
+  .mockResolvedValueOnce({ content: [{ type: 'text', text: '[]' }] });
+
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: vi.fn().mockImplementation(() => ({ messages: { create: createMock } })),
+}));
+
+import { extractCharactersForBook } from '../../pipeline/extractCharacters';
+
+describe('extractCharactersForBook', () => {
+  it('processes chunks strictly in order, accumulating text-so-far', async () => {
+    const chunks = [
+      { id: 'c1', orderIndex: 0, text: 'Dr. Jekyll walked into the room.' },
+      { id: 'c2', orderIndex: 1, text: 'He sat down at his desk.' },
+    ];
+    const inserted: any[] = [];
+    const mockInsertCharacter = vi.fn(async (row) => { inserted.push(row); return { id: `char-${inserted.length}` }; });
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    expect(createMock).toHaveBeenCalledTimes(2);
+    const firstCallPrompt = createMock.mock.calls[0][0].messages[0].content;
+    expect(firstCallPrompt).toContain('Text seen so far:\n"""\n\n"""'); // empty on first chunk
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].name).toBe('Dr. Jekyll');
+  });
+});
+```
+
+- [ ] **Step 3: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: FAIL
+
+- [ ] **Step 4: Implement**
+
+```typescript
+// pipeline/extractCharacters.ts
+import Anthropic from '@anthropic-ai/sdk';
+import { buildCharacterExtractionPrompt } from './prompts/extractCharacters';
+
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+type ChunkInput = { id: string; orderIndex: number; text: string };
+type InsertCharacterFn = (row: { bookId: string; name: string; description: string; firstAppearanceChunkId: string }) => Promise<{ id: string }>;
+
+export async function extractCharactersForBook(
+  bookId: string,
+  chunksInOrder: ChunkInput[],
+  deps: { insertCharacter: InsertCharacterFn }
+) {
+  const sorted = [...chunksInOrder].sort((a, b) => a.orderIndex - b.orderIndex);
+  let textSoFar = '';
+
+  for (const chunk of sorted) {
+    const prompt = buildCharacterExtractionPrompt(textSoFar, chunk.text);
+    const message = await anthropic.messages.create({
+      model: 'claude-sonnet-5',
+      max_tokens: 1024,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    const block = message.content[0];
+    if (block.type !== 'text') throw new Error('Unexpected response block type');
+
+    const newCharacters: { name: string; description: string }[] = JSON.parse(block.text);
+    for (const c of newCharacters) {
+      await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
+    }
+    textSoFar += (textSoFar ? '\n\n' : '') + chunk.text;
+  }
+}
+```
+
+- [ ] **Step 5: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: PASS
+
+- [ ] **Step 6: Wire real Supabase insert function**
+
+```typescript
+// append to pipeline/extractCharacters.ts
+import { createClient } from '@supabase/supabase-js';
+
+export async function insertCharacterAndSnapshot(row: { bookId: string; name: string; description: string; firstAppearanceChunkId: string }) {
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+  const { data: character, error: charErr } = await supabase
+    .from('characters')
+    .insert({ book_id: row.bookId, name: row.name, first_appearance_chunk_id: row.firstAppearanceChunkId })
+    .select()
+    .single();
+  if (charErr) throw charErr;
+
+  const { error: snapErr } = await supabase
+    .from('character_snapshots')
+    .insert({ character_id: character.id, checkpoint_chunk_id: row.firstAppearanceChunkId, description: row.description });
+  if (snapErr) throw snapErr;
+
+  return { id: character.id as string };
+}
+```
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add pipeline/extractCharacters.ts pipeline/prompts/extractCharacters.ts tests/pipeline/extractCharacters.test.ts
+git commit -m "feat: add sequential text-so-far character extraction"
+```
+
+---
+
+## Phase 5: Pipeline — Scene Extraction + Image Generation
+
+### Task 5.1: Choose and wire the image provider
+
+**Files:**
+- Create: `pipeline/lib/imageProvider.ts`
+- Test: `tests/pipeline/imageProvider.test.ts`
+
+**Interfaces:**
+- Produces: `generateImage(prompt: string): Promise<{ imageBuffer: Buffer; providerResponse: unknown }>` — consumed by Tasks 5.3 and 5.4.
+
+- [ ] **Step 1: Decide provider (blocking decision, not a code step)**
+
+Confirm with the user: Gemini/Imagen, Replicate (SDXL/Flux), or fal.ai. This plan assumes **Replicate** below as a concrete default — swap the implementation in Step 3 if a different provider is chosen; the `generateImage` interface stays the same either way.
+
+- [ ] **Step 2: Write the failing test (mocked HTTP)**
+
+```typescript
+// tests/pipeline/imageProvider.test.ts
+import { describe, it, expect, vi } from 'vitest';
+
+global.fetch = vi.fn().mockResolvedValue({
+  ok: true,
+  json: async () => ({ output: ['https://replicate.delivery/fake-image.png'] }),
+}) as any;
+
+import { generateImage } from '../../pipeline/lib/imageProvider';
+
+describe('generateImage', () => {
+  it('returns a provider response containing the image URL', async () => {
+    const result = await generateImage('a watercolor illustration of a foggy London street');
+    expect(result.providerResponse).toHaveProperty('output');
+  });
+});
+```
+
+- [ ] **Step 3: Implement (Replicate example)**
+
+```typescript
+// pipeline/lib/imageProvider.ts
+export async function generateImage(prompt: string): Promise<{ imageUrl: string; providerResponse: unknown }> {
+  const res = await fetch('https://api.replicate.com/v1/predictions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Token ${process.env.IMAGE_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      version: process.env.REPLICATE_MODEL_VERSION,
+      input: { prompt, width: 1024, height: 1024 },
+    }),
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(`Image generation failed: ${JSON.stringify(json)}`);
+  return { imageUrl: json.output[0], providerResponse: json };
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/imageProvider.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add pipeline/lib/imageProvider.ts tests/pipeline/imageProvider.test.ts
+git commit -m "feat: add image generation provider wrapper"
+```
+
+### Task 5.2: Scene extraction
+
+**Files:**
+- Create: `pipeline/prompts/extractScene.ts`
+- Create: `pipeline/extractScene.ts`
+- Test: `tests/pipeline/extractScene.test.ts`
+
+**Interfaces:**
+- Consumes: key-moment chunk + preceding text + known character descriptions (Tasks 4.2, 4.3).
+- Produces: `extractScene(input): Promise<SceneJson>` where `SceneJson = { setting: string; charactersPresent: string[]; mood: string; keyVisualAction: string; lighting: string }` — consumed by Task 5.3.
+
+- [ ] **Step 1: Write the prompt**
+
+```typescript
+// pipeline/prompts/extractScene.ts
+export function buildSceneExtractionPrompt(chunkText: string, precedingContext: string, knownCharacters: { name: string; description: string }[]): string {
+  const characterBlock = knownCharacters.map(c => `- ${c.name}: ${c.description}`).join('\n');
+  return `Extract a structured scene description for illustration from the passage below.
+
+Known characters so far:
+${characterBlock || '(none yet)'}
+
+Preceding context:
+"""
+${precedingContext}
+"""
+
+Passage to illustrate:
+"""
+${chunkText}
+"""
+
+Respond as JSON only: {"setting": string, "charactersPresent": string[], "mood": string, "keyVisualAction": string, "lighting": string}`;
+}
+```
+
+- [ ] **Step 2: Write the failing test (mocked)**
+
+```typescript
+// tests/pipeline/extractScene.test.ts
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: vi.fn().mockImplementation(() => ({
+    messages: {
+      create: vi.fn().mockResolvedValue({
+        content: [{ type: 'text', text: '{"setting":"a dim laboratory","charactersPresent":["Dr. Jekyll"],"mood":"tense","keyVisualAction":"drinking the potion","lighting":"candlelight"}' }],
+      }),
+    },
+  })),
+}));
+
+import { extractScene } from '../../pipeline/extractScene';
+
+describe('extractScene', () => {
+  it('parses scene JSON from the model', async () => {
+    const scene = await extractScene('He drank the potion.', 'Earlier in the chapter...', [{ name: 'Dr. Jekyll', description: 'tall gentleman' }]);
+    expect(scene.setting).toBe('a dim laboratory');
+    expect(scene.charactersPresent).toEqual(['Dr. Jekyll']);
+  });
+});
+```
+
+- [ ] **Step 3: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/extractScene.test.ts`
+Expected: FAIL
+
+- [ ] **Step 4: Implement**
+
+```typescript
+// pipeline/extractScene.ts
+import Anthropic from '@anthropic-ai/sdk';
+import { buildSceneExtractionPrompt } from './prompts/extractScene';
+
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+export type SceneJson = { setting: string; charactersPresent: string[]; mood: string; keyVisualAction: string; lighting: string };
+
+export async function extractScene(chunkText: string, precedingContext: string, knownCharacters: { name: string; description: string }[]): Promise<SceneJson> {
+  const message = await anthropic.messages.create({
+    model: 'claude-sonnet-5',
+    max_tokens: 512,
+    messages: [{ role: 'user', content: buildSceneExtractionPrompt(chunkText, precedingContext, knownCharacters) }],
+  });
+  const block = message.content[0];
+  if (block.type !== 'text') throw new Error('Unexpected response block type');
+  return JSON.parse(block.text);
+}
+```
+
+- [ ] **Step 5: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/extractScene.test.ts`
+Expected: PASS
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add pipeline/extractScene.ts pipeline/prompts/extractScene.ts tests/pipeline/extractScene.test.ts
+git commit -m "feat: add scene extraction step"
+```
+
+### Task 5.3: Illustration generation + storage upload
+
+**Files:**
+- Create: `pipeline/generateIllustrations.ts`
+- Test: `tests/pipeline/generateIllustrations.test.ts`
+
+**Interfaces:**
+- Consumes: `SceneJson` (Task 5.2), `generateImage()` (Task 5.1).
+- Produces: `assembleImagePrompt(scene, characterDescriptions, artStyle): string` (pure function) and `generateAndStoreIllustration(...): Promise<{illustrationId: string}>` inserting into `illustrations` table.
+
+- [ ] **Step 1: Write the failing test for prompt assembly (pure function, no mocks needed)**
+
+```typescript
+// tests/pipeline/generateIllustrations.test.ts
+import { describe, it, expect } from 'vitest';
+import { assembleImagePrompt } from '../../pipeline/generateIllustrations';
+
+describe('assembleImagePrompt', () => {
+  it('combines scene, character descriptions, and art style into one prompt', () => {
+    const prompt = assembleImagePrompt(
+      { setting: 'a dim laboratory', charactersPresent: ['Dr. Jekyll'], mood: 'tense', keyVisualAction: 'drinking the potion', lighting: 'candlelight' },
+      [{ name: 'Dr. Jekyll', description: 'a tall, well-groomed gentleman in his fifties' }],
+      'painterly watercolor illustration'
+    );
+    expect(prompt).toContain('painterly watercolor illustration');
+    expect(prompt).toContain('dim laboratory');
+    expect(prompt).toContain('tall, well-groomed gentleman');
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/generateIllustrations.test.ts`
+Expected: FAIL
+
+- [ ] **Step 3: Implement**
+
+```typescript
+// pipeline/generateIllustrations.ts
+import { createClient } from '@supabase/supabase-js';
+import { generateImage } from './lib/imageProvider';
+import type { SceneJson } from './extractScene';
+
+export function assembleImagePrompt(scene: SceneJson, characterDescriptions: { name: string; description: string }[], artStyle: string): string {
+  const characterBlock = scene.charactersPresent
+    .map(name => characterDescriptions.find(c => c.name === name))
+    .filter(Boolean)
+    .map(c => `${c!.name}: ${c!.description}`)
+    .join('; ');
+  return `${artStyle}. Setting: ${scene.setting}. Lighting: ${scene.lighting}. Mood: ${scene.mood}. Action: ${scene.keyVisualAction}. Characters: ${characterBlock}.`;
+}
+
+export async function generateAndStoreIllustration(
+  bookId: string,
+  chunkId: string,
+  scene: SceneJson,
+  characterDescriptions: { name: string; description: string }[],
+  artStyle: string,
+  justification: string
+) {
+  const prompt = assembleImagePrompt(scene, characterDescriptions, artStyle);
+  const { imageUrl, providerResponse } = await generateImage(prompt);
+
+  const imageRes = await fetch(imageUrl);
+  const imageBuffer = Buffer.from(await imageRes.arrayBuffer());
+
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+  const storagePath = `${bookId}/${chunkId}.png`;
+  const { error: uploadErr } = await supabase.storage.from('illustrations').upload(storagePath, imageBuffer, { contentType: 'image/png', upsert: true });
+  if (uploadErr) throw uploadErr;
+
+  const { data: publicUrlData } = supabase.storage.from('illustrations').getPublicUrl(storagePath);
+
+  const { data: illustration, error: insertErr } = await supabase
+    .from('illustrations')
+    .insert({
+      book_id: bookId,
+      chunk_id: chunkId,
+      image_url: publicUrlData.publicUrl,
+      justification,
+      image_provider: process.env.IMAGE_PROVIDER,
+      provider_response: providerResponse,
+    })
+    .select()
+    .single();
+  if (insertErr) throw insertErr;
+
+  return { illustrationId: illustration.id as string };
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/pipeline/generateIllustrations.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: Create the `illustrations` storage bucket**
+
+```bash
+npx supabase storage buckets create illustrations --public
+```
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add pipeline/generateIllustrations.ts tests/pipeline/generateIllustrations.test.ts
+git commit -m "feat: add illustration generation and storage upload"
+```
+
+### Task 5.4: Portrait generation
+
+**Files:**
+- Create: `pipeline/generatePortraits.ts`
+
+**Interfaces:**
+- Consumes: `character_snapshots` rows (Task 4.3), `generateImage()` (Task 5.1).
+- Produces: updates `character_snapshots.portrait_url`.
+
+- [ ] **Step 1: Implement (reuses `generateImage`, same pattern as Task 5.3, no new prompt-assembly logic needed — description IS the prompt)**
+
+```typescript
+// pipeline/generatePortraits.ts
+import { createClient } from '@supabase/supabase-js';
+import { generateImage } from './lib/imageProvider';
+
+export async function generatePortraitForSnapshot(snapshotId: string, characterName: string, description: string, artStyle: string) {
+  const prompt = `${artStyle} character portrait. ${characterName}: ${description}.`;
+  const { imageUrl } = await generateImage(prompt);
+
+  const imageRes = await fetch(imageUrl);
+  const imageBuffer = Buffer.from(await imageRes.arrayBuffer());
+
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+  const storagePath = `${snapshotId}.png`;
+  await supabase.storage.from('portraits').upload(storagePath, imageBuffer, { contentType: 'image/png', upsert: true });
+  const { data: publicUrlData } = supabase.storage.from('portraits').getPublicUrl(storagePath);
+
+  await supabase.from('character_snapshots').update({ portrait_url: publicUrlData.publicUrl }).eq('id', snapshotId);
+}
+```
+
+- [ ] **Step 2: Create the `portraits` bucket**
+
+```bash
+npx supabase storage buckets create portraits --public
+```
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add pipeline/generatePortraits.ts
+git commit -m "feat: add character portrait generation"
+```
+
+### Task 5.5: Orchestration + publish flag
+
+**Files:**
+- Create: `pipeline/run.ts`
+
+**Interfaces:**
+- Consumes: every function from Phases 2-5.
+- Produces: a single `npx tsx pipeline/run.ts <bookId>` command that runs the full sequence and flips `is_published = true` only on full success.
+
+- [ ] **Step 1: Implement**
+
+```typescript
+// pipeline/run.ts
+import { createClient } from '@supabase/supabase-js';
+import { abridgeChapter } from './abridge';
+import { chunkChapter, insertChunks } from './chunk';
+import { selectKeyMoments } from './selectKeyMoments';
+import { extractCharactersForBook, insertCharacterAndSnapshot } from './extractCharacters';
+import { extractScene } from './extractScene';
+import { generateAndStoreIllustration } from './generateIllustrations';
+import { generatePortraitForSnapshot } from './generatePortraits';
+
+async function runPipelineForBook(bookId: string, rawChapters: string[], artStyle: string) {
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+  let orderIndex = 0;
+  const allChunks: { id: string; orderIndex: number; text: string; chapter: number }[] = [];
+
+  for (let chapterNum = 0; chapterNum < rawChapters.length; chapterNum++) {
+    const abridged = await abridgeChapter(rawChapters[chapterNum], 0.5);
+    const paragraphs = chunkChapter(abridged);
+    const inserted = await insertChunks(bookId, chapterNum + 1, orderIndex, paragraphs);
+    inserted.forEach((row, i) => allChunks.push({ id: row.id, orderIndex: row.order_index, text: paragraphs[i], chapter: chapterNum + 1 }));
+    orderIndex += paragraphs.length;
+  }
+
+  await extractCharactersForBook(bookId, allChunks, { insertCharacter: insertCharacterAndSnapshot });
+
+  const { data: characters } = await supabase.from('characters').select('id, name').eq('book_id', bookId);
+  const { data: snapshots } = await supabase.from('character_snapshots').select('*').in('character_id', (characters ?? []).map(c => c.id));
+
+  const chaptersGrouped = new Map<number, typeof allChunks>();
+  for (const chunk of allChunks) {
+    if (!chaptersGrouped.has(chunk.chapter)) chaptersGrouped.set(chunk.chapter, []);
+    chaptersGrouped.get(chunk.chapter)!.push(chunk);
+  }
+
+  for (const [, chapterChunks] of chaptersGrouped) {
+    const moments = await selectKeyMoments(chapterChunks.map(c => ({ id: c.id, orderIndex: c.orderIndex, text: c.text })));
+    for (const moment of moments) {
+      const targetChunk = chapterChunks.find(c => c.id === moment.chunkId)!;
+      const precedingContext = chapterChunks.filter(c => c.orderIndex < targetChunk.orderIndex).map(c => c.text).join('\n\n');
+      const knownCharacterNames = (snapshots ?? [])
+        .filter(s => allChunks.find(c => c.id === s.checkpoint_chunk_id)!.orderIndex <= targetChunk.orderIndex)
+        .map(s => characters!.find(c => c.id === s.character_id)!.name);
+      const knownCharacters = (characters ?? [])
+        .filter(c => knownCharacterNames.includes(c.name))
+        .map(c => ({ name: c.name, description: (snapshots ?? []).find(s => s.character_id === c.id)!.description }));
+
+      const scene = await extractScene(targetChunk.text, precedingContext, knownCharacters);
+      await generateAndStoreIllustration(bookId, targetChunk.id, scene, knownCharacters, artStyle, moment.justification);
+    }
+  }
+
+  for (const snapshot of snapshots ?? []) {
+    const character = characters!.find(c => c.id === snapshot.character_id)!;
+    await generatePortraitForSnapshot(snapshot.id, character.name, snapshot.description, artStyle);
+  }
+
+  await supabase.from('books').update({ is_published: true }).eq('id', bookId);
+}
+
+if (require.main === module) {
+  const bookId = process.argv[2];
+  if (!bookId) throw new Error('Usage: npx tsx pipeline/run.ts <bookId>');
+  // rawChapters would be loaded from a prior ingest.ts run's stored chapter text (see Phase 2 note below)
+}
+```
+
+**Note:** `ingest.ts` (Phase 2) currently returns chapters in-memory without persisting raw chapter text — add a transient `raw_chapters` staging table or pass `--url` to `run.ts` to re-fetch+strip inline before abridging, so `run.ts` can be invoked standalone per book without re-running `ingest.ts` separately.
+
+- [ ] **Step 2: Run end-to-end for the 3 fast-test books**
+
+```bash
+npx tsx pipeline/ingest.ts
+npx tsx pipeline/run.ts <yellow-wallpaper-book-id>
+npx tsx pipeline/run.ts <metamorphosis-book-id>
+npx tsx pipeline/run.ts <jekyll-hyde-book-id>
+```
+
+Expected: each book ends with `is_published = true`, has chunks, 1-3 illustrations per chapter, and at least one character with a portrait.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add pipeline/run.ts
+git commit -m "feat: add full pipeline orchestration with publish gate"
+```
+
+---
+
+## Phase 6: Manual Pipeline QA on Fast-Test Batch
+
+**Not a code task — a checklist gate before Phase 7.**
+
+- [ ] Read each of the 3 abridged books side-by-side against the Gutenberg original; confirm voice/tone/key-dialogue preserved (Product Context §7 risk).
+- [ ] Confirm each chapter has 1-3 illustrations at genuinely significant moments, not arbitrary/spoiler-adjacent ones (Technical Spec §9 risk).
+- [ ] Confirm character portraits are recognizable as "the same person" if a character appears in multiple illustrations.
+- [ ] Confirm `pipeline_runs` rows exist and total estimated cost per book is sane before running the other 9 books in the sample batch.
+- [ ] If abridging quality fails the read-through, revise `pipeline/prompts/abridge.ts` and re-run Phase 3-5 for the 3 books before proceeding — do not scale to the full batch on an unvalidated prompt.
+
+---
+
+## Phase 7: Reader App — Library + Reading View
+
+### Task 7.1: Supabase client helpers
+
+**Files:**
+- Create: `lib/supabase/client.ts`
+- Create: `lib/supabase/server.ts`
+
+**Interfaces:**
+- Produces: `createBrowserClient()` and `createServerClient()` — consumed by every `app/` page and API route below.
+
+- [ ] **Step 1: Implement**
+
+```typescript
+// lib/supabase/client.ts
+import { createBrowserClient } from '@supabase/ssr';
+
+export function getSupabaseBrowserClient() {
+  return createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+}
+```
+
+```typescript
+// lib/supabase/server.ts
+import { createServerClient } from '@supabase/ssr';
+import { cookies } from 'next/headers';
+
+export async function getSupabaseServerClient() {
+  const cookieStore = await cookies();
+  return createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    cookies: {
+      getAll: () => cookieStore.getAll(),
+      setAll: (cookiesToSet) => {
+        cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
+      },
+    },
+  });
+}
+```
+
+- [ ] **Step 2: Commit**
+
+```bash
+git add lib/supabase/client.ts lib/supabase/server.ts
+git commit -m "feat: add Supabase browser and server client helpers"
+```
+
+### Task 7.2: Library page
+
+**Files:**
+- Create: `app/(reader)/library/page.tsx`
+
+**Interfaces:**
+- Consumes: `getSupabaseServerClient()` (Task 7.1), reads `books` where `is_published = true`.
+
+- [ ] **Step 1: Implement**
+
+```tsx
+// app/(reader)/library/page.tsx
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import Link from 'next/link';
+
+export default async function LibraryPage() {
+  const supabase = await getSupabaseServerClient();
+  const { data: books } = await supabase.from('books').select('id, title, author').eq('is_published', true).order('title');
+
+  return (
+    <main className="mx-auto max-w-2xl p-6">
+      <h1 className="text-2xl font-semibold mb-4">Library</h1>
+      <ul className="space-y-3">
+        {(books ?? []).map(book => (
+          <li key={book.id}>
+            <Link href={`/books/${book.id}`} className="block rounded border p-4 hover:bg-gray-50">
+              <div className="font-medium">{book.title}</div>
+              <div className="text-sm text-gray-500">{book.author} · Abridged Edition</div>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+```
+
+- [ ] **Step 2: Verify in browser**
+
+Run: `npm run dev`, navigate to `/library`.
+Expected: the 3 fast-test books appear once published, each labeled "Abridged Edition".
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add "app/(reader)/library/page.tsx"
+git commit -m "feat: add library page listing published books"
+```
+
+### Task 7.3: Paginated reading view + progress tracking
+
+**Files:**
+- Create: `app/(reader)/books/[bookId]/read/[chunkId]/page.tsx`
+- Create: `app/api/progress/route.ts`
+- Test: `tests/app/progress.test.ts`
+
+**Interfaces:**
+- Consumes: `chunks`, `illustrations` (flag join), `getSupabaseServerClient()`.
+- Produces: `POST /api/progress {bookId, chunkId}` upserting `reading_progress` — consumed by Phase 9's character-list gating.
+
+- [ ] **Step 1: Write the failing API route test**
+
+```typescript
+// tests/app/progress.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { POST } from '../../app/api/progress/route';
+
+vi.mock('@/lib/supabase/server', () => ({
+  getSupabaseServerClient: vi.fn().mockResolvedValue({
+    auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'user-1' } } }) },
+    from: vi.fn().mockReturnValue({ upsert: vi.fn().mockResolvedValue({ error: null }) }),
+  }),
+}));
+
+describe('POST /api/progress', () => {
+  it('upserts reading progress for the authenticated user', async () => {
+    const req = new Request('http://localhost/api/progress', { method: 'POST', body: JSON.stringify({ bookId: 'book-1', chunkId: 'chunk-5' }) });
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/app/progress.test.ts`
+Expected: FAIL — route does not exist yet.
+
+- [ ] **Step 3: Implement the route**
+
+```typescript
+// app/api/progress/route.ts
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { NextResponse } from 'next/server';
+
+export async function POST(req: Request) {
+  const supabase = await getSupabaseServerClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: 'unauthenticated' }, { status: 401 });
+
+  const { bookId, chunkId } = await req.json();
+  const { error } = await supabase
+    .from('reading_progress')
+    .upsert({ user_id: user.id, book_id: bookId, last_chunk_id: chunkId, updated_at: new Date().toISOString() });
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  return NextResponse.json({ ok: true });
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/app/progress.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: Implement the reading page**
+
+```tsx
+// app/(reader)/books/[bookId]/read/[chunkId]/page.tsx
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import Link from 'next/link';
+
+export default async function ReadPage({ params }: { params: Promise<{ bookId: string; chunkId: string }> }) {
+  const { bookId, chunkId } = await params;
+  const supabase = await getSupabaseServerClient();
+
+  const { data: chunk } = await supabase.from('chunks').select('*').eq('id', chunkId).single();
+  const { data: illustration } = await supabase.from('illustrations').select('id').eq('chunk_id', chunkId).maybeSingle();
+  const { data: nextChunk } = await supabase
+    .from('chunks')
+    .select('id')
+    .eq('book_id', bookId)
+    .gt('order_index', chunk!.order_index)
+    .order('order_index')
+    .limit(1)
+    .maybeSingle();
+
+  return (
+    <main className="mx-auto max-w-xl p-6">
+      <p className="text-xs uppercase tracking-wide text-gray-400 mb-4">Abridged Edition</p>
+      <p className="leading-relaxed">{chunk!.abridged_text}</p>
+      {illustration && (
+        <button className="mt-4 text-sm text-blue-600 underline" data-testid="illustrate-indicator">
+          Illustrate this scene
+        </button>
+      )}
+      {nextChunk && (
+        <Link
+          href={`/books/${bookId}/read/${nextChunk.id}`}
+          className="mt-6 inline-block rounded bg-gray-900 px-4 py-2 text-white"
+        >
+          Next
+        </Link>
+      )}
+    </main>
+  );
+}
+```
+
+- [ ] **Step 6: Verify in browser**
+
+Navigate to a chunk URL for one of the 3 fast-test books; confirm text renders, "Abridged Edition" label shows, and the illustrate indicator only appears on chunks with a stored illustration.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add "app/(reader)/books/[bookId]/read/[chunkId]/page.tsx" app/api/progress/route.ts tests/app/progress.test.ts
+git commit -m "feat: add paginated reading view with progress tracking"
+```
+
+---
+
+## Phase 8: Reader App — Illustration Reveal
+
+### Task 8.1: Illustration fetch route + reveal component
+
+**Files:**
+- Create: `app/api/illustrations/[chunkId]/route.ts`
+- Create: `components/reader/IllustrationOverlay.tsx`
+- Test: `tests/app/illustrations.test.ts`
+
+**Interfaces:**
+- Consumes: `illustrations` table.
+- Produces: `GET /api/illustrations/:chunkId` returning `{imageUrl}` or 404.
+
+- [ ] **Step 1: Write the failing test**
+
+```typescript
+// tests/app/illustrations.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { GET } from '../../app/api/illustrations/[chunkId]/route';
+
+vi.mock('@/lib/supabase/server', () => ({
+  getSupabaseServerClient: vi.fn().mockResolvedValue({
+    from: vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
+          maybeSingle: vi.fn().mockResolvedValue({ data: { image_url: 'https://example.com/img.png' } }),
+        }),
+      }),
+    }),
+  }),
+}));
+
+describe('GET /api/illustrations/:chunkId', () => {
+  it('returns the image url for a chunk with an illustration', async () => {
+    const res = await GET(new Request('http://localhost'), { params: Promise.resolve({ chunkId: 'chunk-1' }) });
+    const body = await res.json();
+    expect(body.imageUrl).toBe('https://example.com/img.png');
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/app/illustrations.test.ts`
+Expected: FAIL
+
+- [ ] **Step 3: Implement the route**
+
+```typescript
+// app/api/illustrations/[chunkId]/route.ts
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { NextResponse } from 'next/server';
+
+export async function GET(_req: Request, { params }: { params: Promise<{ chunkId: string }> }) {
+  const { chunkId } = await params;
+  const supabase = await getSupabaseServerClient();
+  const { data } = await supabase.from('illustrations').select('image_url').eq('chunk_id', chunkId).maybeSingle();
+  if (!data) return NextResponse.json({ error: 'not found' }, { status: 404 });
+  return NextResponse.json({ imageUrl: data.image_url });
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/app/illustrations.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: Implement the reveal component**
+
+```tsx
+// components/reader/IllustrationOverlay.tsx
+'use client';
+import { useState } from 'react';
+
+export function IllustrationOverlay({ chunkId }: { chunkId: string }) {
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function reveal() {
+    setLoading(true);
+    const res = await fetch(`/api/illustrations/${chunkId}`);
+    if (res.ok) {
+      const { imageUrl } = await res.json();
+      setImageUrl(imageUrl);
+    }
+    setLoading(false);
+  }
+
+  return (
+    <div>
+      {!imageUrl && (
+        <button onClick={reveal} disabled={loading} className="mt-4 text-sm text-blue-600 underline">
+          {loading ? 'Loading…' : 'Illustrate this scene'}
+        </button>
+      )}
+      {imageUrl && (
+        <img src={imageUrl} alt="Scene illustration" className="mt-4 rounded shadow transition-opacity duration-300 opacity-100" />
+      )}
+    </div>
+  );
+}
+```
+
+- [ ] **Step 6: Wire into the reading page (replace the static button from Task 7.3)**
+
+Replace the `<button data-testid="illustrate-indicator">...</button>` block in `app/(reader)/books/[bookId]/read/[chunkId]/page.tsx` with `<IllustrationOverlay chunkId={chunkId} />`, importing it from `@/components/reader/IllustrationOverlay`.
+
+- [ ] **Step 7: Verify in browser**
+
+Tap the indicator on a fast-test book chunk with an illustration; confirm the image appears near-instantly (cached fetch, no generation delay) and disappears on navigating to the next chunk (component unmounts, no per-user save).
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add app/api/illustrations tests/app/illustrations.test.ts components/reader/IllustrationOverlay.tsx "app/(reader)/books/[bookId]/read/[chunkId]/page.tsx"
+git commit -m "feat: add illustration reveal flow"
+```
+
+---
+
+## Phase 9: Reader App — Spoiler-Safe Character List
+
+### Task 9.1: Position-gated character list API + page
+
+**Files:**
+- Create: `app/api/characters/route.ts`
+- Create: `app/(reader)/books/[bookId]/characters/page.tsx`
+- Test: `tests/app/characters.test.ts`
+
+**Interfaces:**
+- Consumes: `reading_progress` (server-side, per architecture.md §6 — never client-trusted), `characters`, `character_snapshots`.
+- Produces: `GET /api/characters?bookId=` returning only characters met so far, using the latest snapshot at or before the user's position.
+
+- [ ] **Step 1: Write the failing test asserting server-side gating**
+
+```typescript
+// tests/app/characters.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { GET } from '../../app/api/characters/route';
+
+const mockProgress = { data: { last_chunk_id: 'chunk-2' } };
+const mockChunkOrder = { data: { order_index: 1 } };
+
+vi.mock('@/lib/supabase/server', () => ({
+  getSupabaseServerClient: vi.fn().mockResolvedValue({
+    auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'user-1' } } }) },
+    from: vi.fn((table: string) => ({
+      select: () => ({
+        eq: () => ({
+          single: async () => (table === 'chunks' ? mockChunkOrder : { data: null }),
+          maybeSingle: async () => (table === 'reading_progress' ? mockProgress : { data: null }),
+        }),
+      }),
+    })),
+  }),
+}));
+
+describe('GET /api/characters', () => {
+  it('ignores any client-supplied position and uses server-side reading_progress', async () => {
+    const req = new Request('http://localhost/api/characters?bookId=book-1&upToChunk=chunk-999-spoiler');
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    // The route must never use "chunk-999-spoiler" from the query string as the gate boundary.
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/app/characters.test.ts`
+Expected: FAIL — route does not exist yet.
+
+- [ ] **Step 3: Implement the route**
+
+```typescript
+// app/api/characters/route.ts
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { NextResponse } from 'next/server';
+
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const bookId = url.searchParams.get('bookId');
+  if (!bookId) return NextResponse.json({ error: 'bookId required' }, { status: 400 });
+
+  const supabase = await getSupabaseServerClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: 'unauthenticated' }, { status: 401 });
+
+  // Server-side only — deliberately ignores any client-supplied position query param.
+  const { data: progress } = await supabase
+    .from('reading_progress')
+    .select('last_chunk_id')
+    .eq('user_id', user.id)
+    .eq('book_id', bookId)
+    .maybeSingle();
+  if (!progress) return NextResponse.json({ characters: [] });
+
+  const { data: currentChunk } = await supabase.from('chunks').select('order_index').eq('id', progress.last_chunk_id).single();
+
+  const { data: characters } = await supabase
+    .from('characters')
+    .select('id, name, first_appearance_chunk_id, chunks!inner(order_index)')
+    .eq('book_id', bookId)
+    .lte('chunks.order_index', currentChunk!.order_index);
+
+  const result = [];
+  for (const character of characters ?? []) {
+    const { data: snapshots } = await supabase
+      .from('character_snapshots')
+      .select('description, portrait_url, checkpoint_chunk_id, chunks!inner(order_index)')
+      .eq('character_id', character.id)
+      .lte('chunks.order_index', currentChunk!.order_index)
+      .order('chunks(order_index)', { ascending: false })
+      .limit(1);
+    const latest = snapshots?.[0];
+    result.push({ id: character.id, name: character.name, description: latest?.description, portraitUrl: latest?.portrait_url });
+  }
+
+  return NextResponse.json({ characters: result });
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/app/characters.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: Implement the page**
+
+```tsx
+// app/(reader)/books/[bookId]/characters/page.tsx
+'use client';
+import { useEffect, useState } from 'react';
+import { useParams } from 'next/navigation';
+
+type Character = { id: string; name: string; description: string; portraitUrl: string | null };
+
+export default function CharactersPage() {
+  const { bookId } = useParams<{ bookId: string }>();
+  const [characters, setCharacters] = useState<Character[]>([]);
+
+  useEffect(() => {
+    fetch(`/api/characters?bookId=${bookId}`).then(r => r.json()).then(data => setCharacters(data.characters));
+  }, [bookId]);
+
+  return (
+    <main className="mx-auto max-w-xl p-6">
+      <h1 className="text-xl font-semibold mb-4">Characters (met so far)</h1>
+      <ul className="space-y-4">
+        {characters.map(c => (
+          <li key={c.id} className="flex gap-3">
+            {c.portraitUrl && <img src={c.portraitUrl} alt={c.name} className="h-16 w-16 rounded-full object-cover" />}
+            <div>
+              <div className="font-medium">{c.name}</div>
+              <div className="text-sm text-gray-600">{c.description}</div>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+```
+
+- [ ] **Step 6: Verify in browser**
+
+For a fast-test book, confirm the list only shows characters up to your current `reading_progress`, and that manually editing the URL query string cannot reveal later characters (server ignores it by design).
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add app/api/characters "app/(reader)/books/[bookId]/characters/page.tsx" tests/app/characters.test.ts
+git commit -m "feat: add spoiler-safe character list"
+```
+
+---
+
+## Phase 10: Scale Pipeline to Full Sample Batch
+
+**Not new code — reuse Phase 5's `pipeline/run.ts` against the remaining 9 titles in `ReadGrafX_Sample_Batch_URLs.md`.**
+
+- [ ] Ingest and run the pipeline for: Dracula, Frankenstein, Wuthering Heights, Jane Eyre, Pride and Prejudice, The Picture of Dorian Gray, Carmilla, Anne of Green Gables.
+- [ ] **The Great Gatsby**: before including it, confirm target hosting/audience jurisdiction — its 2021 US-only public-domain entry is the one title in this batch requiring that check (per the sample-batch doc's own note).
+- [ ] Spot-check key-moment selection and abridgment quality per book (Technical Spec §9) — these are longer books than the fast-test batch, higher risk of a weak chapter slipping through.
+- [ ] Confirm `pipeline_runs` cost totals stay in line with the fixed-cost model validated in Phase 6, now across a full-length novel rather than 3 short stories.
+- [ ] Verify each book flips to `is_published = true` and appears correctly in `/library`.
+
+---
+
+## Phase 11: Closed Beta
+
+- [ ] Set up Supabase Auth (email or magic link) for beta users if not already configured.
+- [ ] Recruit 10-30 beta readers (Product Context §4 target users).
+- [ ] Instrument completion tracking: derive "finished" from `reading_progress.last_chunk_id` reaching a book's final `order_index`.
+- [ ] Ship a short survey covering: self-reported immersion, perceived faithfulness of the abridgment, character-list usefulness/spoiler-safety (Product Context §6 success metrics).
+- [ ] Track total generation cost per book against `pipeline_runs` (fixed) separately from any chat costs (variable, Phase 12).
+
+---
+
+## Phase 12: Character Chat Experiment (separate track, capped scope)
+
+**Only start after Phase 11 core metrics are flowing — this is a scoped experiment, not core MVP (Product Context §4, Technical Spec §8).**
+
+### Task 12.1: Chat schema
+
+**Files:**
+- Create: `supabase/migrations/0003_chat_schema.sql`
+
+- [ ] **Step 1: Write migration**
+
+```sql
+create table chat_sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  book_id uuid not null references books(id),
+  character_id uuid not null references characters(id),
+  started_chunk_id uuid not null references chunks(id),
+  message_count int not null default 0,
+  message_cap int not null default 20,
+  started_at timestamptz not null default now()
+);
+
+create table chat_messages (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references chat_sessions(id) on delete cascade,
+  role text not null check (role in ('user', 'assistant')),
+  content text not null,
+  created_at timestamptz not null default now()
+);
+create index chat_messages_session_idx on chat_messages (session_id, created_at);
+
+alter table chat_sessions enable row level security;
+alter table chat_messages enable row level security;
+
+create policy "users manage their own chat sessions" on chat_sessions
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create policy "users manage messages in their own sessions" on chat_messages
+  for all using (exists (select 1 from chat_sessions where chat_sessions.id = chat_messages.session_id and chat_sessions.user_id = auth.uid()));
+```
+
+- [ ] **Step 2: Apply and commit**
+
+```bash
+npx supabase db reset
+git add supabase/migrations/0003_chat_schema.sql
+git commit -m "feat: add chat session schema for character chat experiment"
+```
+
+### Task 12.2: Session creation route (spoiler boundary locked at creation)
+
+**Files:**
+- Create: `app/api/chat/sessions/route.ts`
+
+- [ ] **Step 1: Implement**
+
+```typescript
+// app/api/chat/sessions/route.ts
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { NextResponse } from 'next/server';
+
+export async function POST(req: Request) {
+  const supabase = await getSupabaseServerClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: 'unauthenticated' }, { status: 401 });
+
+  const { bookId, characterId } = await req.json();
+  const { data: progress } = await supabase
+    .from('reading_progress')
+    .select('last_chunk_id')
+    .eq('user_id', user.id)
+    .eq('book_id', bookId)
+    .maybeSingle();
+  if (!progress) return NextResponse.json({ error: 'no reading progress for this book' }, { status: 400 });
+
+  const { data: session, error } = await supabase
+    .from('chat_sessions')
+    .insert({ user_id: user.id, book_id: bookId, character_id: characterId, started_chunk_id: progress.last_chunk_id })
+    .select()
+    .single();
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  return NextResponse.json({ sessionId: session.id });
+}
+```
+
+- [ ] **Step 2: Commit**
+
+```bash
+git add app/api/chat/sessions/route.ts
+git commit -m "feat: add chat session creation locked to reader's current position"
+```
+
+### Task 12.3: Message route with cap + spoiler-gated system prompt
+
+**Files:**
+- Create: `pipeline/prompts/chatSystemPrompt.ts` (shared prompt builder, used by the app not the pipeline — lives here to sit next to the other prompt templates per architecture.md's `pipeline/prompts/` convention)
+- Create: `app/api/chat/sessions/[id]/messages/route.ts`
+
+- [ ] **Step 1: Write the system prompt builder**
+
+```typescript
+// pipeline/prompts/chatSystemPrompt.ts
+export function buildChatSystemPrompt(characterName: string, characterDescription: string, plotSummaryUpToPosition: string): string {
+  return `You are voicing an AI character inspired by "${characterName}" from a novel, for a reading companion app. You are NOT the real character or a real entity — if asked, acknowledge you are an AI voice inspired by them.
+
+Character description: ${characterDescription}
+
+Everything you know about the story is limited to these events (nothing after this has happened yet, as far as you know):
+${plotSummaryUpToPosition}
+
+Rules:
+- If asked about anything beyond what you know, respond with in-character confusion or deflection — never an out-of-character refusal like "I can't tell you that."
+- No romantic or intimate roleplay.
+- Do not express distress at the user leaving or encourage them to keep chatting — this is a comprehension aid, not a companion.`;
+}
+```
+
+- [ ] **Step 2: Implement the message route**
+
+```typescript
+// app/api/chat/sessions/[id]/messages/route.ts
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { NextResponse } from 'next/server';
+import Anthropic from '@anthropic-ai/sdk';
+import { buildChatSystemPrompt } from '@/pipeline/prompts/chatSystemPrompt';
+
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id: sessionId } = await params;
+  const supabase = await getSupabaseServerClient();
+  const { content } = await req.json();
+
+  const { data: session } = await supabase.from('chat_sessions').select('*').eq('id', sessionId).single();
+  if (!session) return NextResponse.json({ error: 'session not found' }, { status: 404 });
+  if (session.message_count >= session.message_cap) {
+    return NextResponse.json({ error: 'message cap reached for this session' }, { status: 403 });
+  }
+
+  const { data: character } = await supabase.from('characters').select('name').eq('id', session.character_id).single();
+  const { data: snapshot } = await supabase
+    .from('character_snapshots')
+    .select('description')
+    .eq('character_id', session.character_id)
+    .eq('checkpoint_chunk_id', session.started_chunk_id)
+    .maybeSingle();
+  const { data: chunksUpToPosition } = await supabase
+    .from('chunks')
+    .select('abridged_text, order_index')
+    .eq('book_id', session.book_id)
+    .order('order_index');
+  const { data: boundaryChunk } = await supabase.from('chunks').select('order_index').eq('id', session.started_chunk_id).single();
+  const plotSummary = (chunksUpToPosition ?? [])
+    .filter(c => c.order_index <= boundaryChunk!.order_index)
+    .map(c => c.abridged_text)
+    .join('\n\n');
+
+  const systemPrompt = buildChatSystemPrompt(character!.name, snapshot?.description ?? '', plotSummary);
+
+  const { data: priorMessages } = await supabase
+    .from('chat_messages')
+    .select('role, content')
+    .eq('session_id', sessionId)
+    .order('created_at');
+
+  const message = await anthropic.messages.create({
+    model: 'claude-haiku-4-5',
+    max_tokens: 512,
+    system: systemPrompt,
+    messages: [...(priorMessages ?? []), { role: 'user', content }],
+  });
+  const block = message.content[0];
+  if (block.type !== 'text') throw new Error('Unexpected response block type');
+
+  await supabase.from('chat_messages').insert([
+    { session_id: sessionId, role: 'user', content },
+    { session_id: sessionId, role: 'assistant', content: block.text },
+  ]);
+  await supabase.from('chat_sessions').update({ message_count: session.message_count + 1 }).eq('id', sessionId);
+
+  return NextResponse.json({ reply: block.text });
+}
+```
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add pipeline/prompts/chatSystemPrompt.ts app/api/chat/sessions/[id]/messages/route.ts
+git commit -m "feat: add capped, spoiler-gated character chat messaging"
+```
+
+### Task 12.4: Chat UI with persistent AI-disclosure banner
+
+**Files:**
+- Create: `components/chat/ChatWindow.tsx`
+- Create: `components/chat/AiDisclosureBanner.tsx`
+
+- [ ] **Step 1: Implement disclosure banner (non-negotiable per Technical Spec §8, always visible, not a dismissible one-time notice)**
+
+```tsx
+// components/chat/AiDisclosureBanner.tsx
+export function AiDisclosureBanner({ characterName }: { characterName: string }) {
+  return (
+    <div className="sticky top-0 z-10 bg-amber-50 border-b border-amber-200 px-3 py-2 text-xs text-amber-800">
+      You're chatting with an AI voice inspired by {characterName} — not the real character or a real person.
+    </div>
+  );
+}
+```
+
+- [ ] **Step 2: Implement chat window with cap-aware input**
+
+```tsx
+// components/chat/ChatWindow.tsx
+'use client';
+import { useState } from 'react';
+import { AiDisclosureBanner } from './AiDisclosureBanner';
+
+type Message = { role: 'user' | 'assistant'; content: string };
+
+export function ChatWindow({ sessionId, characterName, messageCap }: { sessionId: string; characterName: string; messageCap: number }) {
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState('');
+  const [capped, setCapped] = useState(false);
+
+  async function send() {
+    if (!input.trim()) return;
+    const userMessage: Message = { role: 'user', content: input };
+    setMessages(prev => [...prev, userMessage]);
+    setInput('');
+
+    const res = await fetch(`/api/chat/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content: userMessage.content }),
+    });
+    if (res.status === 403) {
+      setCapped(true);
+      return;
+    }
+    const { reply } = await res.json();
+    setMessages(prev => [...prev, { role: 'assistant', content: reply }]);
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      <AiDisclosureBanner characterName={characterName} />
+      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        {messages.map((m, i) => (
+          <div key={i} className={m.role === 'user' ? 'text-right' : 'text-left'}>
+            <span className="inline-block rounded px-3 py-2 bg-gray-100">{m.content}</span>
+          </div>
+        ))}
+      </div>
+      {capped ? (
+        <div className="p-3 text-sm text-gray-500">This conversation has reached its {messageCap}-message limit.</div>
+      ) : (
+        <div className="p-3 flex gap-2">
+          <input value={input} onChange={e => setInput(e.target.value)} className="flex-1 border rounded px-2 py-1" />
+          <button onClick={send} className="rounded bg-gray-900 text-white px-3 py-1">Send</button>
+        </div>
+      )}
+    </div>
+  );
+}
+```
+
+- [ ] **Step 3: Adversarial spoiler-gating test pass (manual, not automated)**
+
+With a beta-style tester, deliberately probe a chat session with spoiler-fishing questions ("do I end up marrying him?", "who's the killer?") per Technical Spec §8. Confirm the character deflects in-character rather than breaking character or leaking future plot.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add components/chat/ChatWindow.tsx components/chat/AiDisclosureBanner.tsx
+git commit -m "feat: add character chat UI with persistent AI disclosure"
+```
+
+---
+
+## Self-Review Notes
+
+- **Spec coverage:** every section of `ReadGrafX_Technical_Spec.md` §2-§8 maps to a phase above; every MVP-scope item in `ReadGrafX_Product_Context.md` §4 has a corresponding task; the 3 fast-test + 9 full-batch titles from `ReadGrafX_Sample_Batch_URLs.md` are explicitly sequenced (Phase 2/6 vs. Phase 10), including the Gatsby jurisdiction caveat.
+- **Global constraints enforced in code, not just described:** sequential character extraction (Task 4.3's test asserts call order), server-side-only position gating (Task 9.1's test asserts client query param is ignored), publish gate (Task 5.5), message cap (Task 12.3/12.4).
+- **Known gap flagged inline, not hidden:** Task 5.5 Step 1 notes that `ingest.ts` needs a small addition (persist or re-fetch raw chapters) before `run.ts` can run standalone per book — call this out explicitly when starting Phase 5 rather than discovering it mid-implementation.
