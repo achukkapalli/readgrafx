@@ -291,7 +291,7 @@ git commit -m "feat: add RLS policies for public read + per-user progress"
 **Interfaces:**
 - Produces: `ingestBook(sourceUrl: string): Promise<{ title: string; chapters: string[] }>` — consumed by `abridge.ts` in Phase 3.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Save a short excerpt of `https://www.gutenberg.org/cache/epub/43/pg43-images.html` (just the license header + 2 short chapters) as the fixture file, then:
 
@@ -320,12 +320,12 @@ describe('gutenberg ingestion', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/gutenberg.test.ts`
 Expected: FAIL — `pipeline/lib/gutenberg.ts` does not exist yet.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```typescript
 // pipeline/lib/gutenberg.ts
@@ -354,12 +354,14 @@ export function splitIntoChapters(strippedText: string): string[] {
 npm install cheerio
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+**Actual:** the `splitIntoChapters` code above was never run as-is. Before implementing, the 3 real fast-test source files were downloaded and inspected directly — none of them contain the literal word "CHAPTER": Gutenberg's `-images.html` template wraps each chapter in `<div class="chapter">` instead (verified: 10 for Jekyll and Hyde matching its TOC, 3 for Metamorphosis's parts), and The Yellow Wallpaper has zero chapter divisions (single continuous short story). The regex above would have silently produced 0-1 "chapters" for all three real books. Implemented instead as an HTML-structure parse (`$('div.chapter')` via cheerio) with a single-chapter fallback when no chapter divs exist, taking raw HTML as input rather than pre-stripped plain text. The Step 1 test and fixture below reflect this corrected interface (fixture is a real trimmed excerpt of the Jekyll and Hyde source, not synthetic text). Verified end-to-end against live URLs: 1/3/10 chapters extracted respectively.
+
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/gutenberg.test.ts`
 Expected: PASS (2 tests)
 
-- [ ] **Step 5: Write `ingest.ts` orchestrator using the 3 fast-test URLs**
+- [x] **Step 5: Write `ingest.ts` orchestrator using the 3 fast-test URLs**
 
 ```typescript
 // pipeline/ingest.ts
@@ -399,12 +401,14 @@ async function main() {
 if (require.main === module) main();
 ```
 
-- [ ] **Step 6: Run against real fast-test URLs**
+- [x] **Step 6: Run against real fast-test URLs**
 
-Run: `npx tsx pipeline/ingest.ts`
+Run: `npx tsx --env-file=.env.local pipeline/ingest.ts`
 Expected: console output showing 3 books ingested with chapter counts; verify 3 rows in `books` table via Supabase dashboard, each with `is_published = false`.
 
-- [ ] **Step 7: Commit**
+**Actual:** plain `npx tsx pipeline/ingest.ts` fails with `supabaseUrl is required` — unlike Next.js, tsx doesn't auto-load `.env.local`. Node's native `--env-file=.env.local` flag (Node 20.6+) fixes it without adding a dotenv import to pipeline scripts. **Use this flag for every future standalone `npx tsx pipeline/*.ts` invocation in later phases.** Verified output: Yellow Wallpaper → 1 chapter, Metamorphosis → 3 chapters, Jekyll and Hyde → 10 chapters; all 3 book rows confirmed in Supabase with `is_published: false`.
+
+- [x] **Step 7: Commit**
 
 ```bash
 git add pipeline/ingest.ts pipeline/lib/gutenberg.ts tests/pipeline/gutenberg.test.ts tests/pipeline/fixtures package.json
