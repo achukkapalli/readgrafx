@@ -8,7 +8,7 @@ type ChunkInput = { id: string; orderIndex: number; text: string };
 export async function selectKeyMoments(chunks: ChunkInput[]): Promise<{ chunkId: string; justification: string }[]> {
   const prompt = buildKeyMomentPrompt(chunks.map(c => ({ orderIndex: c.orderIndex, text: c.text })));
   const completion = await groq.chat.completions.create({
-    model: 'llama-3.3-70b-versatile',
+    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
     max_tokens: 1024,
     messages: [{ role: 'user', content: prompt }],
   });

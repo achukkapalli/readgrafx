@@ -439,6 +439,10 @@ git commit -m "feat: ingest Gutenberg source text for fast-test batch"
 - `.env.local` variable: `ANTHROPIC_API_KEY` → `GROQ_API_KEY`
 - Chat experiment (Phase 12) "cheap/fast tier" → use a smaller Groq model (e.g. `llama-3.1-8b-instant`) instead of `claude-haiku-4-5`.
 
+**FURTHER DEVIATION (permanent, discovered live in Phase 5 when actually running the pipeline):** `llama-3.3-70b-versatile`'s free/`on_demand` tier caps at **12,000 tokens/minute (TPM)** — a single abridging call for *The Yellow Wallpaper* (one continuous story with no chapter divisions, so its whole text goes into one call) alone requested 12,079 tokens and got `429 rate_limit_exceeded`, before any pacing could help. Switched every Groq call site (`abridge.ts`, `selectKeyMoments.ts`, `extractScene.ts`, `extractCharacters.ts`) to **`meta-llama/llama-4-scout-17b-16e-instruct`** (30,000 TPM free tier, 128K context — verified against Groq's docs, not assumed; note `llama-3.1-8b-instant` is *lower* at 6,000 TPM despite being the smaller model, so "pick a smaller model" doesn't reliably mean "higher free-tier limit" on Groq). Also added chapter-splitting to `abridgeChapter` (paragraph-boundary groups under a conservative ~20,000-char/~5,000-token budget per call, sentence-boundary fallback for a single oversized paragraph, re-concatenated after) as a safety net for any future chapter still too large for one call even under the higher limit — relevant given Dracula/Jane Eyre are flagged above as 300+ pages.
+
+**Known unaddressed risk:** `extractCharactersForBook`'s `textSoFar` grows monotonically and is resent in full on every chunk call — for a long book, later chunks could hit the same TPM ceiling even on Scout. Not fixed preemptively since it hasn't been observed failing yet; revisit if/when a real run hits it.
+
 - [x] **Step 1: Write the prompt template**
 
 ```typescript
