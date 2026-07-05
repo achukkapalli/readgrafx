@@ -33,21 +33,21 @@
 **Interfaces:**
 - Produces: a runnable `npm run dev` Next.js app and a linked Supabase project referenced by every later task.
 
-- [ ] **Step 1: Initialize git and Next.js**
+- [x] **Step 1: Initialize git and Next.js**
 
 ```bash
 git init
 npx create-next-app@latest . --typescript --tailwind --app --no-src-dir --import-alias "@/*"
 ```
 
-- [ ] **Step 2: Add Supabase and Anthropic SDKs**
+- [x] **Step 2: Add Supabase and Anthropic SDKs**
 
 ```bash
 npm install @supabase/supabase-js @supabase/ssr @anthropic-ai/sdk zod
 npm install -D vitest @vitejs/plugin-react tsx
 ```
 
-- [ ] **Step 3: Initialize Supabase project link**
+- [x] **Step 3: Initialize Supabase project link**
 
 ```bash
 npx supabase init
@@ -55,7 +55,7 @@ npx supabase login
 npx supabase link --project-ref <your-project-ref>
 ```
 
-- [ ] **Step 4: Create `.env.local.example`**
+- [x] **Step 4: Create `.env.local.example`**
 
 ```
 NEXT_PUBLIC_SUPABASE_URL=
@@ -68,12 +68,12 @@ IMAGE_PROVIDER=
 
 Copy to `.env.local` and fill in real values (not committed — confirm `.env.local` is in `.gitignore`).
 
-- [ ] **Step 5: Verify dev server runs**
+- [x] **Step 5: Verify dev server runs**
 
 Run: `npm run dev`
 Expected: Next.js starts on `localhost:3000` with the default scaffold page.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add package.json next.config.js tailwind.config.ts tsconfig.json .gitignore .env.local.example supabase/config.toml app
