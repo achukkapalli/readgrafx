@@ -1,5 +1,6 @@
 import Groq from 'groq-sdk';
 import { buildKeyMomentPrompt } from './prompts/selectKeyMoments';
+import { parseJsonResponse } from './lib/parseJsonResponse';
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
@@ -15,7 +16,7 @@ export async function selectKeyMoments(chunks: ChunkInput[]): Promise<{ chunkId:
   const content = completion.choices[0]?.message?.content;
   if (!content) throw new Error('Unexpected empty response from key-moment selection call');
 
-  const parsed: { orderIndex: number; justification: string }[] = JSON.parse(content);
+  const parsed = parseJsonResponse<{ orderIndex: number; justification: string }[]>(content);
   const byOrderIndex = new Map(chunks.map(c => [c.orderIndex, c.id]));
   return parsed.map(p => ({ chunkId: byOrderIndex.get(p.orderIndex)!, justification: p.justification }));
 }

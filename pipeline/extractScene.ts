@@ -1,5 +1,6 @@
 import Groq from 'groq-sdk';
 import { buildSceneExtractionPrompt } from './prompts/extractScene';
+import { parseJsonResponse } from './lib/parseJsonResponse';
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
@@ -13,5 +14,5 @@ export async function extractScene(chunkText: string, precedingContext: string, 
   });
   const content = completion.choices[0]?.message?.content;
   if (!content) throw new Error('Unexpected empty response from scene extraction call');
-  return JSON.parse(content);
+  return parseJsonResponse<SceneJson>(content);
 }

@@ -1,6 +1,7 @@
 import Groq from 'groq-sdk';
 import { createClient } from '@supabase/supabase-js';
 import { buildCharacterExtractionPrompt } from './prompts/extractCharacters';
+import { parseJsonResponse } from './lib/parseJsonResponse';
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
@@ -25,7 +26,7 @@ export async function extractCharactersForBook(
     const content = completion.choices[0]?.message?.content;
     if (!content) throw new Error('Unexpected empty response from character extraction call');
 
-    const newCharacters: { name: string; description: string }[] = JSON.parse(content);
+    const newCharacters = parseJsonResponse<{ name: string; description: string }[]>(content);
     for (const c of newCharacters) {
       await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
     }
