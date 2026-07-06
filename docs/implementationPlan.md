@@ -2,18 +2,20 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build ReadGrafX end-to-end — offline content pipeline (ingest → abridge → chunk → illustrate → character-extract) plus the reader web app (library, paginated reading, illustration reveal, spoiler-safe character list) — validated first on 3 short books, then scaled to the 12-title sample batch, then beta.
+**Goal:** Build ReadGrafX end-to-end — offline content pipeline (ingest → abridge → chunk → illustrate → character-extract) plus the reader web app (library, paginated reading, illustration reveal, spoiler-safe character list) — validated first on 3 short books, then scaled to the 12-title sample batch, then beta. **Scene illustrations + illustration reveal are deferred post-MVP as of 2026-07-06 (see Global Constraints); character portraits stay in scope.**
 
 **Architecture:** See `architecture.md` for full detail. Two systems, one Supabase DB: `pipeline/` (Node/TS CLI scripts, service-role key, paid API calls, run once per book) and `app/` (Next.js reader, anon/user key, RLS-scoped reads). Character chat is a separately-tracked Phase 12 experiment, not core scope.
 
-**Tech Stack:** Next.js (App Router) + Tailwind, Supabase (Postgres/Auth/Storage), Groq API (`llama-3.3-70b-versatile` for pipeline calls — switched from the originally planned Anthropic Claude during Phase 3, see Task 3.1), one image-generation provider (TBD — see Phase 5, Task 5.1), Vitest for tests.
+**Tech Stack:** Next.js (App Router) + Tailwind, Supabase (Postgres/Auth/Storage), Groq API (`meta-llama/llama-4-scout-17b-16e-instruct` for pipeline calls — switched from the originally planned Anthropic Claude during Phase 3 (Task 3.1), then from `llama-3.3-70b-versatile` during a live Phase 5 run due to a 12,000 TPM free-tier ceiling, see Task 5.5), Gemini (Nano Banana, `gemini-3.1-flash-image` via the Interactions API) for character portraits (scene-illustration image generation deferred, see above), Vitest for tests.
 
 ## Global Constraints
 
+> **DEVIATION (2026-07-06, MVP scope reduction):** scene illustrations (key-moment selection → scene extraction → image generation → the "Illustrate this scene" reveal UI) are **out of MVP scope**. Character portraits stay in scope. `pipeline/run.ts`'s `runPipelineForBook` no longer calls `selectKeyMoments`/`extractScene`/`generateAndStoreIllustration`; `is_published` now gates on abridge/chunk/character-extraction + portrait generation only. The already-built code for the dropped feature (`selectKeyMoments.ts`, `extractScene.ts`, `generateIllustrations.ts`, `app/api/illustrations/[chunkId]/route.ts`, `components/reader/IllustrationOverlay.tsx`) is kept as post-MVP scaffolding, not deleted — see Phase 8's note. Every mention of "illustrate"/"illustration" below in Phases 4-8 refers to this now-deferred feature unless it specifically says "portrait."
+
 - All abridging, chunking, key-moment, scene, and character extraction runs on **abridged text only** — original text is never stored per-chunk, only used transiently as abridging input (Technical Spec §2).
 - `characters`/`character_snapshots` extraction MUST process chunks in strict `order_index` order, feeding the model only text seen so far — never parallelize across chunks (Technical Spec §4, architecture.md §5 step 5). This is the spoiler-safety mechanism; breaking the ordering breaks spoiler safety silently.
-- Illustrations and portraits are shared assets generated once per book, never per-user, never on-demand at read time (Technical Spec §5).
-- Every book row stays `is_published = false` until all pipeline steps succeed for every chapter (architecture.md §4, §5).
+- Illustrations and portraits are shared assets generated once per book, never per-user, never on-demand at read time (Technical Spec §5). *(Illustrations deferred post-MVP per above; portraits still apply.)*
+- Every book row stays `is_published = false` until all pipeline steps succeed for every chapter (architecture.md §4, §5). *(For MVP: abridge/chunk/character-extraction + portraits — not scene illustrations.)*
 - UI must label every book's text "Abridged Edition" — no toggle to unabridged text in MVP (Product Context §4).
 - Character-list position gating (`upToChunk`) must be derived server-side from the authenticated user's `reading_progress`, never trusted from a client query param (architecture.md §6).
 - Use the 3 "fast pipeline-testing" books first (`ReadGrafX_Sample_Batch_URLs.md`) to validate the full pipeline before running it against the other 9 (some of which — Dracula, Jane Eyre — are 300+ pages and expensive to re-run if a prompt is wrong).
@@ -1324,6 +1326,10 @@ if (require.main === module) {
 
 **Actual:** resolved without a schema change or CLI flag — `run.ts` looks up `source_url`, `art_style`, and `abridgment_ratio` from the book row itself (already stored by `ingest.ts`), then re-fetches and re-splits via the existing `splitIntoChapters()`. `runPipelineForBook(bookId)` takes only a `bookId`, matching the plan's stated `Usage: npx tsx pipeline/run.ts <bookId>` exactly, rather than the `(bookId, rawChapters, artStyle)` signature shown in the code above. Also uses `book.abridgment_ratio` from the row instead of hardcoding `0.5` again. Code committed as `f0daa61`; typechecks clean and the rest of the suite (9 files, 13 tests) still passes.
 
+Also, mid-task, `runPipelineForBook` was split into two functions: `prepareTextForBook(bookId)` (abridge/chunk/character-extraction, idempotent — reuses existing chunks/characters if present) and `runPipelineForBook(bookId)` (calls `prepareTextForBook` then continues to illustration/portrait generation and publish). This was needed to run the text phase and image-generation phase as separate passes once the Gemini quota error hit (see Step 2 below) — otherwise every resume would re-abridge and re-extract characters from scratch, hitting the `unique(book_id, order_index)` constraint on chunks and paying for character extraction twice.
+
+**Further Actual (2026-07-06, MVP scope reduction):** per user decision, scene illustrations are now out of MVP scope (see Global Constraints). `runPipelineForBook` no longer calls `selectKeyMoments`/`extractScene`/`generateAndStoreIllustration` — it now only calls `prepareTextForBook` then the portrait-generation loop, then flips `is_published`. Committed as `64a9907`.
+
 - [ ] **Step 2: Run end-to-end for the 3 fast-test books**
 
 ```bash
@@ -1333,9 +1339,11 @@ npx tsx pipeline/run.ts <metamorphosis-book-id>
 npx tsx pipeline/run.ts <jekyll-hyde-book-id>
 ```
 
-Expected: each book ends with `is_published = true`, has chunks, 1-3 illustrations per chapter, and at least one character with a portrait.
+Expected: each book ends with `is_published = true`, has chunks, and at least one character with a portrait. *(Not "1-3 illustrations per chapter" — scene illustrations are deferred post-MVP, see Global Constraints.)*
 
-**Held pending explicit go-ahead:** this step means real Groq + Gemini API spend and actually flipping `is_published = true` on live rows in the linked Supabase project — deliberately not run without the user confirming first (see Phase 6, which is exactly this manual QA gate).
+**Actual (partial, live):** ran `prepareTextForBook` (abridge/chunk/character-extraction only, not the full `runPipelineForBook`) against the 3 real books after user go-ahead. Hit and fixed three real bugs along the way, in order: (1) Groq's `llama-3.3-70b-versatile` free tier caps at 12,000 TPM, and a single abridging call for The Yellow Wallpaper (no chapter divisions, whole story in one call) alone exceeded it — switched every Groq call site to `meta-llama/llama-4-scout-17b-16e-instruct` (30,000 TPM) and added chapter-splitting to `abridgeChapter`; (2) that model wraps JSON in markdown fences — added `parseJsonResponse`; (3) it also sometimes returns pure prose instead of JSON (not schema-guaranteed, since it doesn't support Groq's strict Structured Outputs) — added `createJsonChatCompletion` (retry-on-unparseable-content) and tightened the character-extraction prompt's empty-case instruction. Also hit a transient Groq 503 ("over capacity") mid-run, unrelated to our request — added `createChatCompletionWithRetry` (HTTP-level backoff) for that. All fixes committed incrementally (see git log on `pipeline/`).
+
+Final result before the user paused further runs ("testing 1 book should be okay for now"): all 3 books fully chunked (47/88/131 chunks); Yellow Wallpaper and Metamorphosis have complete character lists; Jekyll & Hyde's character extraction was interrupted mid-run when stopped and is **known incomplete** (missing "Dr. Jekyll" himself) — `prepareTextForBook`'s idempotency check ("does this book have any characters?") will wrongly treat this as done on a naive resume, so its `characters` rows must be deleted (cascades to `character_snapshots`) before re-running that book. Portrait generation and `is_published` have not run for any book yet — blocked on a live Gemini quota error (`429 You do not have enough quota`) on `IMAGE_API_KEY`, unresolved as of this writing. (Also tracked in memory: `pipeline_run_status.md`.)
 
 - [x] **Step 3: Commit**
 
@@ -1353,8 +1361,9 @@ git commit -m "feat: add full pipeline orchestration with publish gate"
 **Not a code task — a checklist gate before Phase 7.**
 
 - [ ] Read each of the 3 abridged books side-by-side against the Gutenberg original; confirm voice/tone/key-dialogue preserved (Product Context §7 risk).
-- [ ] Confirm each chapter has 1-3 illustrations at genuinely significant moments, not arbitrary/spoiler-adjacent ones (Technical Spec §9 risk).
-- [ ] Confirm character portraits are recognizable as "the same person" if a character appears in multiple illustrations.
+- ~~Confirm each chapter has 1-3 illustrations at genuinely significant moments, not arbitrary/spoiler-adjacent ones (Technical Spec §9 risk).~~ **N/A for MVP** — scene illustrations deferred, see Global Constraints.
+- [ ] Confirm character portraits are recognizable as "the same person" across a character's multiple `character_snapshots` (if their description/portrait is regenerated later in the book).
+- [ ] Also flag data-quality issues in character extraction while reading through — e.g. the live run already surfaced first-person "I" being misidentified as a character name in The Yellow Wallpaper.
 - [ ] Confirm `pipeline_runs` rows exist and total estimated cost per book is sane before running the other 9 books in the sample batch.
 - [ ] If abridging quality fails the read-through, revise `pipeline/prompts/abridge.ts` and re-run Phase 3-5 for the 3 books before proceeding — do not scale to the full batch on an unvalidated prompt.
 
@@ -1591,9 +1600,13 @@ git commit -m "feat: add paginated reading view with progress tracking"
 
 **Actual:** committed as `0b66f6d`.
 
+**Further Actual (2026-07-06, MVP scope reduction):** the illustration query (`supabase.from('illustrations')...`) and the `data-testid="illustrate-indicator"` button shown in Step 5's code above were removed from the reading page entirely, not left as dead code — scene illustrations are out of MVP scope (see Global Constraints) and no `illustrations` rows will ever exist for MVP, so keeping a query+button that always renders nothing would be misleading. Committed as `64a9907`.
+
 ---
 
 ## Phase 8: Reader App — Illustration Reveal
+
+> **DEFERRED POST-MVP (2026-07-06):** per product decision, scene illustrations are out of MVP scope — see the Global Constraints note at the top of this document. Task 8.1 below was built (route, component, test all pass) but is **intentionally not wired into the reading page or called from `pipeline/run.ts`**. Revisit this phase when scene illustrations are back in scope; the code should still work as-is, since nothing about it changed except how it's invoked.
 
 ### Task 8.1: Illustration fetch route + reveal component
 
@@ -1606,7 +1619,7 @@ git commit -m "feat: add paginated reading view with progress tracking"
 - Consumes: `illustrations` table.
 - Produces: `GET /api/illustrations/:chunkId` returning `{imageUrl}` or 404.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```typescript
 // tests/app/illustrations.test.ts
@@ -1634,12 +1647,12 @@ describe('GET /api/illustrations/:chunkId', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/app/illustrations.test.ts`
 Expected: FAIL
 
-- [ ] **Step 3: Implement the route**
+- [x] **Step 3: Implement the route**
 
 ```typescript
 // app/api/illustrations/[chunkId]/route.ts
@@ -1655,12 +1668,12 @@ export async function GET(_req: Request, { params }: { params: Promise<{ chunkId
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/app/illustrations.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: Implement the reveal component**
+- [x] **Step 5: Implement the reveal component**
 
 ```tsx
 // components/reader/IllustrationOverlay.tsx
@@ -1700,16 +1713,22 @@ export function IllustrationOverlay({ chunkId }: { chunkId: string }) {
 
 Replace the `<button data-testid="illustrate-indicator">...</button>` block in `app/(reader)/books/[bookId]/read/[chunkId]/page.tsx` with `<IllustrationOverlay chunkId={chunkId} />`, importing it from `@/components/reader/IllustrationOverlay`.
 
+**Skipped — deferred post-MVP.** Mid-task, the product decision landed that scene illustrations are out of MVP scope. The static button was instead *removed* from the reading page (see Task 7.3's "Further Actual" note) rather than replaced with `IllustrationOverlay`. Not wiring this in is the correct MVP behavior, not an oversight.
+
 - [ ] **Step 7: Verify in browser**
 
 Tap the indicator on a fast-test book chunk with an illustration; confirm the image appears near-instantly (cached fetch, no generation delay) and disappears on navigating to the next chunk (component unmounts, no per-user save).
 
-- [ ] **Step 8: Commit**
+**Skipped — not applicable.** Nothing to tap; the indicator was removed, not wired in. Route + component were verified via their own passing unit test instead (Steps 2/4 above).
+
+- [x] **Step 8: Commit**
 
 ```bash
 git add app/api/illustrations tests/app/illustrations.test.ts components/reader/IllustrationOverlay.tsx "app/(reader)/books/[bookId]/read/[chunkId]/page.tsx"
 git commit -m "feat: add illustration reveal flow"
 ```
+
+**Actual:** committed the route/component/test alone as `20314f5` ("add illustration fetch route + reveal component (deferred, not wired in)"); the reading-page changes went into a separate commit (`64a9907`) since they're about *removing* the illustration UI, not wiring in the reveal flow.
 
 ---
 
