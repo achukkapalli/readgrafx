@@ -1745,7 +1745,7 @@ git commit -m "feat: add illustration reveal flow"
 - Consumes: `reading_progress` (server-side, per architecture.md §6 — never client-trusted), `characters`, `character_snapshots`.
 - Produces: `GET /api/characters?bookId=` returning only characters met so far, using the latest snapshot at or before the user's position.
 
-- [ ] **Step 1: Write the failing test asserting server-side gating**
+- [x] **Step 1: Write the failing test asserting server-side gating**
 
 ```typescript
 // tests/app/characters.test.ts
@@ -1779,12 +1779,14 @@ describe('GET /api/characters', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+**Actual:** this mocked chain only supports a single `.eq()` call, but the real route below chains `.eq('user_id', ...).eq('book_id', ...)` on `reading_progress` and `.eq(...).lte(...)` on `characters`/`character_snapshots` — hit a real `TypeError: ...eq is not a function` running this verbatim. Rebuilt the mock as a proper chainable *and* thenable stand-in (`eq`/`lte`/`order`/`limit` all return the same chain object; the chain itself implements `.then()` so `await`ing it directly, with no terminal `.single()`/`.maybeSingle()`, resolves correctly — needed for the `characters` and `character_snapshots` queries, which don't call either). Also added a second test that spies on `.lte()` and asserts the gate value always equals the server-derived `order_index` (never the query string's `upToChunk`) — direct evidence for the spoiler-safety constraint, not just the inline comment.
+
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/app/characters.test.ts`
 Expected: FAIL — route does not exist yet.
 
-- [ ] **Step 3: Implement the route**
+- [x] **Step 3: Implement the route**
 
 ```typescript
 // app/api/characters/route.ts
@@ -1834,12 +1836,14 @@ export async function GET(req: Request) {
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+**Actual:** implemented verbatim as specified, no logic deviations.
+
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/app/characters.test.ts`
 Expected: PASS
 
-- [ ] **Step 5: Implement the page**
+- [x] **Step 5: Implement the page**
 
 ```tsx
 // app/(reader)/books/[bookId]/characters/page.tsx
@@ -1876,16 +1880,22 @@ export default function CharactersPage() {
 }
 ```
 
-- [ ] **Step 6: Verify in browser**
+**Actual:** live browser verification (via Chrome DevTools MCP) surfaced a real crash in this exact code — `characters.map()` throws `Uncaught TypeError: Cannot read properties of undefined (reading 'map')` for any unauthenticated visitor, since `/api/characters` returns `{error: 'unauthenticated'}` (no `characters` field) with a 401, and `setCharacters(data.characters)` sets state to `undefined`. Not a rare edge case — any logged-out visitor hits it. Fixed with `setCharacters(data.characters ?? [])`. Confirmed via a fresh navigate+reload: console showed the `Uncaught TypeError` before the fix and only the expected 401 network log after; a11y snapshot after the fix showed the heading rendering normally with an empty list.
+
+- [x] **Step 6: Verify in browser**
 
 For a fast-test book, confirm the list only shows characters up to your current `reading_progress`, and that manually editing the URL query string cannot reveal later characters (server ignores it by design).
 
-- [ ] **Step 7: Commit**
+**Actual:** partial, same root cause as Phases 7/8 — no authenticated user session or `reading_progress` rows exist yet (pipeline not published, no login flow built), so the actual gating-in-a-live-session path isn't verifiable. What *was* verified live: `/api/characters?...upToChunk=fake-spoiler` correctly 401s for an unauthenticated request (proving the auth gate itself works), and the crash above was found and fixed via real browser testing, not just unit tests. Full behavioral check (does the list actually grow as `reading_progress` advances) carried into Phase 6's QA gate.
+
+- [x] **Step 7: Commit**
 
 ```bash
 git add app/api/characters "app/(reader)/books/[bookId]/characters/page.tsx" tests/app/characters.test.ts
 git commit -m "feat: add spoiler-safe character list"
 ```
+
+**Actual:** committed as `09df6c0`.
 
 ---
 
