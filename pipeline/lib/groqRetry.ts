@@ -1,5 +1,6 @@
 import type Groq from 'groq-sdk';
 import type { ChatCompletion, ChatCompletionCreateParamsNonStreaming } from 'groq-sdk/resources/chat/completions';
+import { parseJsonResponse } from './parseJsonResponse';
 
 const RETRYABLE_STATUSES = new Set([429, 503]);
 
@@ -26,4 +27,35 @@ export async function createChatCompletionWithRetry(
       await new Promise(resolve => setTimeout(resolve, retryAfterSeconds * 1000));
     }
   }
+}
+
+/**
+ * meta-llama/llama-4-scout-17b-16e-instruct doesn't support Groq's strict
+ * Structured Outputs (only openai/gpt-oss-20b and -120b do), so a
+ * "respond as JSON only" prompt instruction is a best-effort request, not a
+ * guarantee -- observed live returning both markdown-fenced JSON and, once,
+ * plain prose with no JSON at all. Re-issues the call (fresh sample) if the
+ * content doesn't parse, on top of createChatCompletionWithRetry's HTTP-level
+ * retries.
+ */
+export async function createJsonChatCompletion<T>(
+  groq: Groq,
+  params: ChatCompletionCreateParamsNonStreaming,
+  maxAttempts = 3
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const completion = await createChatCompletionWithRetry(groq, params);
+    const content = completion.choices[0]?.message?.content;
+    if (!content) {
+      lastErr = new Error('Unexpected empty response from Groq call');
+      continue;
+    }
+    try {
+      return parseJsonResponse<T>(content);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
 }

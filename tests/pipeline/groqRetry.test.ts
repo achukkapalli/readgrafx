@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createChatCompletionWithRetry } from '../../pipeline/lib/groqRetry';
+import { createChatCompletionWithRetry, createJsonChatCompletion } from '../../pipeline/lib/groqRetry';
 
 function makeError(status: number, retryAfter?: string) {
   const err = new Error(`status ${status}`) as Error & { status: number; headers?: Headers };
@@ -48,5 +48,28 @@ describe('createChatCompletionWithRetry', () => {
 
     expect(create).toHaveBeenCalledTimes(3); // initial attempt + 2 retries
     vi.useRealTimers();
+  });
+});
+
+describe('createJsonChatCompletion', () => {
+  it('re-issues the call when the model returns unparseable prose instead of JSON', async () => {
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({ choices: [{ message: { content: 'Since John is nice, here is my answer.' } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name":"John"}]' } }] });
+    const groq = { chat: { completions: { create } } } as any;
+
+    const result = await createJsonChatCompletion<{ name: string }[]>(groq, { model: 'x', messages: [] } as any);
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(result).toEqual([{ name: 'John' }]);
+  });
+
+  it('throws the last parse error after maxAttempts of unparseable responses', async () => {
+    const create = vi.fn().mockResolvedValue({ choices: [{ message: { content: 'not json' } }] });
+    const groq = { chat: { completions: { create } } } as any;
+
+    await expect(createJsonChatCompletion(groq, { model: 'x', messages: [] } as any, 2)).rejects.toThrow();
+    expect(create).toHaveBeenCalledTimes(2);
   });
 });

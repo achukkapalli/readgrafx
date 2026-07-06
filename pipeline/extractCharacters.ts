@@ -1,8 +1,7 @@
 import Groq from 'groq-sdk';
 import { createClient } from '@supabase/supabase-js';
 import { buildCharacterExtractionPrompt } from './prompts/extractCharacters';
-import { parseJsonResponse } from './lib/parseJsonResponse';
-import { createChatCompletionWithRetry } from './lib/groqRetry';
+import { createJsonChatCompletion } from './lib/groqRetry';
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
@@ -19,15 +18,11 @@ export async function extractCharactersForBook(
 
   for (const chunk of sorted) {
     const prompt = buildCharacterExtractionPrompt(textSoFar, chunk.text);
-    const completion = await createChatCompletionWithRetry(groq, {
+    const newCharacters = await createJsonChatCompletion<{ name: string; description: string }[]>(groq, {
       model: 'meta-llama/llama-4-scout-17b-16e-instruct',
       max_tokens: 1024,
       messages: [{ role: 'user', content: prompt }],
     });
-    const content = completion.choices[0]?.message?.content;
-    if (!content) throw new Error('Unexpected empty response from character extraction call');
-
-    const newCharacters = parseJsonResponse<{ name: string; description: string }[]>(content);
     for (const c of newCharacters) {
       await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
     }
