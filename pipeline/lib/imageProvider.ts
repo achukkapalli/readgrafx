@@ -1,13 +1,13 @@
-import { GoogleGenAI } from '@google/genai';
+import OpenAI from 'openai';
 
-const ai = new GoogleGenAI({ apiKey: process.env.IMAGE_API_KEY });
+const openai = new OpenAI({ apiKey: process.env.IMAGE_API_KEY });
 
 export async function generateImage(prompt: string): Promise<{ imageBuffer: Buffer; providerResponse: unknown }> {
-  const interaction = await ai.interactions.create({
-    model: 'gemini-3.1-flash-image',
-    input: prompt,
+  const result = await openai.images.generate({
+    model: 'gpt-image-2',
+    prompt,
   });
-  const outputImage = interaction.output_image;
-  if (!outputImage?.data) throw new Error('Image generation failed: no output_image in interaction response');
-  return { imageBuffer: Buffer.from(outputImage.data, 'base64'), providerResponse: interaction };
+  const b64 = result.data?.[0]?.b64_json;
+  if (!b64) throw new Error('Image generation failed: no b64_json in response');
+  return { imageBuffer: Buffer.from(b64, 'base64'), providerResponse: result };
 }
