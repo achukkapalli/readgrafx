@@ -1,26 +1,82 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --radius: 0.75rem;
+
+  --background: #F7F1E6;
+  --foreground: #241F17;
+  --card: #FFFBF3;
+  --card-foreground: #241F17;
+  --popover: #FFFBF3;
+  --popover-foreground: #241F17;
+  --primary: #E1522A;
+  --primary-foreground: #FFF7F0;
+  --secondary: #C99A2E;
+  --secondary-foreground: #241F17;
+  --muted: #EDE4D3;
+  --muted-foreground: #6B6152;
+  --accent: #E9D9AE;
+  --accent-foreground: #241F17;
+  --destructive: #B33A3A;
+  --border: #DDD0B8;
+  --input: #DDD0B8;
+  --ring: #E1522A;
+}
+
+.dark {
+  --background: #14131F;
+  --foreground: #F2ECE0;
+  --card: #1D1B2B;
+  --card-foreground: #F2ECE0;
+  --popover: #1D1B2B;
+  --popover-foreground: #F2ECE0;
+  --primary: #F16B45;
+  --primary-foreground: #14131F;
+  --secondary: #E0B255;
+  --secondary-foreground: #14131F;
+  --muted: #26243A;
+  --muted-foreground: #A39FBD;
+  --accent: #3A3752;
+  --accent-foreground: #F2ECE0;
+  --destructive: #E05C5C;
+  --border: #322F47;
+  --input: #322F47;
+  --ring: #F16B45;
 }
 
 @theme inline {
+  --radius-sm: calc(var(--radius) * 0.75);
+  --radius-md: calc(var(--radius) * 0.875);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.5);
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --font-sans: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Source Serif 4", Georgia, serif;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-background);
+  color: var(--color-foreground);
 }
