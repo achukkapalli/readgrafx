@@ -1,23 +1,29 @@
 import { getSupabaseServerClient } from '@/lib/supabase/server';
-import Link from 'next/link';
+import { BookCard } from '@/components/reader/BookCard';
 
 export default async function LibraryPage() {
   const supabase = await getSupabaseServerClient();
   const { data: books } = await supabase.from('books').select('id, title, author').eq('is_published', true).order('title');
 
+  if (!books || books.length === 0) {
+    return (
+      <main className="mx-auto max-w-4xl p-6">
+        <h1 className="mb-2 font-serif text-3xl font-semibold">Library</h1>
+        <p className="mt-8 text-center font-sans text-muted-foreground">
+          No books here yet — check back soon for freshly illustrated classics.
+        </p>
+      </main>
+    );
+  }
+
   return (
-    <main className="mx-auto max-w-2xl p-6">
-      <h1 className="text-2xl font-semibold mb-4">Library</h1>
-      <ul className="space-y-3">
-        {(books ?? []).map(book => (
-          <li key={book.id}>
-            <Link href={`/books/${book.id}`} className="block rounded border p-4 hover:bg-gray-50">
-              <div className="font-medium">{book.title}</div>
-              <div className="text-sm text-gray-500">{book.author} · Abridged Edition</div>
-            </Link>
-          </li>
+    <main className="mx-auto max-w-4xl p-6">
+      <h1 className="mb-6 font-serif text-3xl font-semibold">Library</h1>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
+        {books.map(book => (
+          <BookCard key={book.id} id={book.id} title={book.title} author={book.author} />
         ))}
-      </ul>
+      </div>
     </main>
   );
 }
