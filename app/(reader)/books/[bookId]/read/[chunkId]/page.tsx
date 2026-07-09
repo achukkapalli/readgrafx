@@ -30,7 +30,11 @@ export default async function ReadPage({ params }: { params: Promise<{ bookId: s
       <p className="mb-4 font-sans text-xs uppercase tracking-wide text-muted-foreground">Abridged Edition</p>
       <p className="font-serif text-lg leading-relaxed">{chunk!.abridged_text}</p>
       {nextChunk && (
-        <Button className="mt-6" render={<Link href={`/books/${bookId}/read/${nextChunk.id}`}>Next</Link>} />
+        <Button
+          className="mt-6"
+          nativeButton={false}
+          render={<Link href={`/books/${bookId}/read/${nextChunk.id}`}>Next</Link>}
+        />
       )}
     </main>
   );

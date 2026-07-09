@@ -41,17 +41,25 @@ export default async function BookLayout({
 
   return (
     <div>
-      <nav className="mx-auto flex max-w-2xl gap-4 border-b border-border px-6 py-3 font-sans text-sm">
-        {readChunkId ? (
-          <Link href={`/books/${bookId}/read/${readChunkId}`} className="hover:text-primary">
-            Read
+      <nav className="mx-auto max-w-2xl px-6 py-3">
+        <div className="inline-flex gap-1 rounded-full bg-muted p-1">
+          {readChunkId ? (
+            <Link
+              href={`/books/${bookId}/read/${readChunkId}`}
+              className="rounded-full px-4 py-1.5 font-sans text-sm hover:bg-card"
+            >
+              Read
+            </Link>
+          ) : (
+            <span className="rounded-full px-4 py-1.5 font-sans text-sm text-muted-foreground">Read</span>
+          )}
+          <Link
+            href={`/books/${bookId}/characters`}
+            className="rounded-full px-4 py-1.5 font-sans text-sm hover:bg-card"
+          >
+            Characters
           </Link>
-        ) : (
-          <span className="text-muted-foreground">Read</span>
-        )}
-        <Link href={`/books/${bookId}/characters`} className="hover:text-primary">
-          Characters
-        </Link>
+        </div>
       </nav>
       {children}
     </div>
