@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { resolveReadChunkId } from '@/lib/resolveReadChunk';
 
 export default async function BookLayout({
   children,
@@ -10,34 +11,7 @@ export default async function BookLayout({
 }) {
   const { bookId } = await params;
   const supabase = await getSupabaseServerClient();
-
-  let readChunkId: string | null = null;
-
-  const { data: { user } } = await supabase.auth.getUser();
-  if (user) {
-    const { data: progress } = await supabase
-      .from('reading_progress')
-      .select('last_chunk_id')
-      .eq('user_id', user.id)
-      .eq('book_id', bookId)
-      .maybeSingle();
-    if (progress?.last_chunk_id) {
-      readChunkId = progress.last_chunk_id;
-    }
-  }
-
-  if (!readChunkId) {
-    const { data: firstChunk } = await supabase
-      .from('chunks')
-      .select('id')
-      .eq('book_id', bookId)
-      .order('order_index')
-      .limit(1)
-      .maybeSingle();
-    if (firstChunk) {
-      readChunkId = firstChunk.id;
-    }
-  }
+  const readChunkId = await resolveReadChunkId(supabase, bookId);
 
   return (
     <div>
