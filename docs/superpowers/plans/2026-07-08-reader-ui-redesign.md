@@ -722,6 +722,15 @@ Dispatched per `superpowers:subagent-driven-development` after all 6 tasks were 
 - Dead `--font-source-serif`/`--font-space-grotesk` CSS custom properties in `app/layout.tsx` (harmless — `next/font`'s literal-family-name `@font-face` makes them unnecessary; `globals.css` already uses the literal names instead).
 - The "Abridged Edition" badge (ochre, `bg-secondary`) can visually blend into a `BookCard` poster when that card's hash-selected color also happens to be ochre — low impact, unverifiable until a book is actually published.
 
+## Post-review manual testing found two more real gaps (fixed, commit `6508b68`)
+
+The Yellow Wallpaper book was temporarily published (`is_published = true`) for local visual testing — the first time any of this redesign's code ran against real, populated data end-to-end. Every prior review (all 6 tasks + the whole-branch review) happened against an unpublished book, so two defects were structurally invisible to them:
+
+1. **Base UI console error on the reading view's "Next" button.** `Button`'s `render` prop defaulted to `nativeButton={true}`, but the rendered element was a `<Link>` (an `<a>`, not a `<button>`) — Base UI logged an accessibility warning about lost native button semantics. Never caught because the button only renders when `nextChunk` is truthy, which requires a real, published book with a real next chunk — every prior check hit the unpublished-book 500 before reaching that line. Fixed with `nativeButton={false}`, per Base UI's own documented API for this exact case.
+2. **The Read/Characters tab pair (from the whole-branch-review fix, `a50007c`) was practically undiscoverable** — plain unstyled text links, no button/pill affordance, no hover treatment beyond a text-color change. The whole-branch reviewer flagged the lack of active-tab styling as a cosmetic Minor note; live use surfaced it as a real "I can't find this" usability failure, not a cosmetic one. Restyled as a pill-shaped segmented control (`bg-muted` container, rounded inner links, `hover:bg-card`).
+
+Both fixed directly (small, well-understood, low-risk changes) rather than routed through another subagent review cycle, since they were found via live human use rather than a scoped task. `is_published` was temporarily set `true` on this book for this testing session only and needs to be flipped back to `false` once testing is done — this book is not actually ready for real users (only chunks/characters/one test portrait exist, portrait generation for the rest is still blocked on the OpenAI billing limit).
+
 ---
 
 ## Deferred to Phase 6 QA (not part of this plan)
