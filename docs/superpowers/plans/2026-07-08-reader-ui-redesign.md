@@ -237,13 +237,13 @@ git commit -m "feat: initialize shadcn/ui and design tokens (Task 1 of reader UI
 - Consumes: `--font-sans`/`--font-serif` literal names from Task 1's `globals.css` (must match the font names loaded here exactly: "Space Grotesk", "Source Serif 4").
 - Produces: `ThemeProvider` (default export from `components/theme-provider.tsx`) — consumed by Task 3's `ThemeToggle`. Global `.dark` class toggling on `<html>` — consumed implicitly by every `dark:`-variant class used in later tasks.
 
-- [ ] **Step 1: Install next-themes**
+- [x] **Step 1: Install next-themes**
 
 ```bash
 npm install next-themes
 ```
 
-- [ ] **Step 2: Create the client-component theme provider wrapper**
+- [x] **Step 2: Create the client-component theme provider wrapper**
 
 next-themes' `ThemeProvider` must run in a Client Component; `app/layout.tsx` is a Server Component, so it needs a thin wrapper:
 
@@ -258,7 +258,7 @@ export function ThemeProvider({ children, ...props }: ComponentProps<typeof Next
 }
 ```
 
-- [ ] **Step 3: Rewrite `app/layout.tsx`**
+- [x] **Step 3: Rewrite `app/layout.tsx`**
 
 ```typescript
 // app/layout.tsx
@@ -305,7 +305,7 @@ export default function RootLayout({
 
 `suppressHydrationWarning` on `<html>` is required with next-themes: it injects the resolved theme class before React hydrates, which would otherwise produce a hydration mismatch warning.
 
-- [ ] **Step 4: Verify fonts and dark-mode wiring compile and render**
+- [x] **Step 4: Verify fonts and dark-mode wiring compile and render**
 
 Run: `npm run dev` (or confirm it's already running).
 
@@ -314,12 +314,14 @@ Using Chrome DevTools MCP: navigate to `http://localhost:3000/library`, then:
 - Run `take_screenshot` — expected: heading text now renders in Space Grotesk (a distinct geometric sans, not the browser default), not Arial/system-ui.
 - Evaluate `document.documentElement.classList.contains('dark')` is initially absent/present matching system preference (no manual toggle exists yet — that's Task 3).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add app/layout.tsx components/theme-provider.tsx package.json package-lock.json
 git commit -m "feat: load reader app fonts and wire next-themes dark mode"
 ```
+
+**Actual:** implemented as specified. Committed as `47ef94c`. Task-reviewed clean (spec ✅, approved) — one ⚠️ noted and resolved: this brief's own Interfaces section said "default export" for `ThemeProvider` while its own code sample used a named export; the code (named export) is correct and consistent with how `app/layout.tsx` imports it, the prose was the error. Full report: `.superpowers/sdd/task-2-report.md`.
 
 ---
 
@@ -333,7 +335,7 @@ git commit -m "feat: load reader app fonts and wire next-themes dark mode"
 - Consumes: `ThemeProvider` context from Task 2 (via `next-themes`' `useTheme` hook), `Button` from Task 1.
 - Produces: a persistent nav bar wrapping all 3 reader pages (library, reading view, character list) — no interface consumed by later tasks beyond "the pages render inside this layout automatically" (Next.js route-group layout behavior).
 
-- [ ] **Step 1: Create the theme toggle**
+- [x] **Step 1: Create the theme toggle**
 
 ```typescript
 // components/reader/ThemeToggle.tsx
@@ -368,7 +370,7 @@ export function ThemeToggle() {
 
 The `mounted` guard is required: `resolvedTheme` is unknown during server render and the first client render (to avoid hydration mismatch), so the button renders empty until mounted, then shows the correct icon.
 
-- [ ] **Step 2: Create the route-group layout (nav shell)**
+- [x] **Step 2: Create the route-group layout (nav shell)**
 
 ```typescript
 // app/(reader)/layout.tsx
@@ -394,7 +396,7 @@ export default function ReaderLayout({ children }: { children: React.ReactNode }
 
 This file didn't exist before — `app/(reader)/library`, `app/(reader)/books/[bookId]/read/[chunkId]`, and `app/(reader)/books/[bookId]/characters` all sat directly under the root layout with no shared chrome. Creating this route-group layout adds the nav bar to all three automatically, with no changes needed to the three page files for this task.
 
-- [ ] **Step 3: Verify in browser**
+- [x] **Step 3: Verify in browser**
 
 Using Chrome DevTools MCP: navigate to `http://localhost:3000/library`.
 - Take a snapshot — expected: a header containing "ReadGrafX" (linking to `/library`) and a theme-toggle icon button, above the existing "Library" heading.
@@ -402,12 +404,14 @@ Using Chrome DevTools MCP: navigate to `http://localhost:3000/library`.
 - Reload the page — expected: the chosen theme persists (next-themes stores it in `localStorage` by default).
 - Navigate to `/books/<any-id>/read/<any-id>` and `/books/<any-id>/characters` (fake IDs are fine — same 401/500-without-crash behavior as prior phases) — expected: nav bar appears on both, confirming the route-group layout applies repo-wide to all book-scoped pages too.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add components/reader/ThemeToggle.tsx "app/(reader)/layout.tsx"
 git commit -m "feat: add navigation shell with dark-mode toggle"
 ```
+
+**Actual:** implemented as specified. Committed as `d0959d6`. Task-reviewed clean (spec ✅, approved). Full report: `.superpowers/sdd/task-3-report.md`.
 
 ---
 
@@ -421,7 +425,7 @@ git commit -m "feat: add navigation shell with dark-mode toggle"
 - Consumes: `Badge` from Task 1.
 - Produces: `BookCard({ id, title, author }: { id: string; title: string; author: string })` — a presentational component, not consumed elsewhere in this plan, but is the pattern Task 5's `CharacterCard` follows.
 
-- [ ] **Step 1: Create the poster-card component**
+- [x] **Step 1: Create the poster-card component**
 
 No real cover-art illustrations exist yet (scene illustrations are deferred, see Global Constraints), so each card gets a bold, deterministically-colored panel instead of an image — the accent color is derived from the book's id so it's stable across reloads but varies across the shelf.
 
@@ -464,7 +468,7 @@ export function BookCard({ id, title, author }: { id: string; title: string; aut
 }
 ```
 
-- [ ] **Step 2: Redesign the library page**
+- [x] **Step 2: Redesign the library page**
 
 ```typescript
 // app/(reader)/library/page.tsx
@@ -499,7 +503,7 @@ export default async function LibraryPage() {
 }
 ```
 
-- [ ] **Step 3: Verify in browser**
+- [x] **Step 3: Verify in browser**
 
 Using Chrome DevTools MCP: navigate to `http://localhost:3000/library`.
 - No books are published yet (real current state), so expect the empty-state message, not a card grid. Take a screenshot to confirm it reads as an intentional empty state, not a blank page.
@@ -509,12 +513,14 @@ Using Chrome DevTools MCP: navigate to `http://localhost:3000/library`.
 
 Since there are 0 published books, the card grid itself (colors, hover transform, badge) can't be visually verified against real data yet — carried into Phase 6 QA once a book is actually published, same limitation noted in Phases 7-9.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add components/reader/BookCard.tsx "app/(reader)/library/page.tsx"
 git commit -m "feat: redesign library page as a poster-card grid"
 ```
+
+**Actual:** implemented as specified. Committed as `6e65406`. Task-reviewed clean (spec ✅, approved) — deterministic hash-to-color mapping and the zero-books empty-state branch both verified directly. Full report: `.superpowers/sdd/task-4-report.md`.
 
 ---
 
@@ -527,7 +533,7 @@ git commit -m "feat: redesign library page as a poster-card grid"
 - Consumes: `Button` from Task 1.
 - Produces: no new exports (page component only).
 
-- [ ] **Step 1: Redesign the reading page**
+- [x] **Step 1: Redesign the reading page**
 
 Adds a progress bar (requires fetching the book's total chunk count, which the page didn't previously query), restyles the "Abridged Edition" label and body text with the design tokens, and replaces the plain `<Link>` with a themed `Button`. Per Global Constraints, this does **not** reintroduce any illustration-related UI.
 
@@ -574,23 +580,25 @@ export default async function ReadPage({ params }: { params: Promise<{ bookId: s
 
 Note: this `Button` uses Base UI's `render` prop (a `ReactElement`) to render as the `Link`, not Radix's `asChild` pattern — confirmed against the installed `@base-ui/react` types in Task 1. `<Button asChild><Link>...</Link></Button>` would be a type error here.
 
-- [ ] **Step 2: Run typecheck**
+- [x] **Step 2: Run typecheck**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors. This is the step that would catch a `render`/`asChild` mistake.
 
-- [ ] **Step 3: Verify in browser**
+- [x] **Step 3: Verify in browser**
 
 Using Chrome DevTools MCP: navigate to `http://localhost:3000/books/c5177699-a178-4165-b158-6ae80e100781/read/f3b2a256-033b-4acb-8caf-fac11c71c160` (a real Yellow Wallpaper book/chunk id from the earlier pipeline run).
 - This book is **not published** (`is_published = false`), so RLS blocks the anon-key server client from reading it (same as every prior verification of this page in Phases 7-9) — expected: still a 500, not a crash of the dev server itself. Confirm via `list_console_messages` / navigating `/library` immediately after and getting 200, same technique as before.
 - Since real content can't render until a book is published, this task's visual check is necessarily partial — carried into Phase 6 QA. Do not attempt to force-publish a book to work around this.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add "app/(reader)/books/[bookId]/read/[chunkId]/page.tsx"
 git commit -m "feat: redesign reading view with progress bar and design tokens"
 ```
+
+**Actual:** implemented as specified. Committed as `5f5cb86`. Task-reviewed clean (spec ✅, approved) — reviewer specifically confirmed no reintroduced illustration UI and correct Base UI `render`-prop usage (not `asChild`). Full report: `.superpowers/sdd/task-5-report.md`.
 
 ---
 
@@ -604,7 +612,7 @@ git commit -m "feat: redesign reading view with progress bar and design tokens"
 - Consumes: `Avatar`/`AvatarImage`/`AvatarFallback`, `Skeleton` from Task 1.
 - Produces: `CharacterCard({ name, description, portraitUrl }: { name: string; description: string; portraitUrl: string | null })` — not consumed elsewhere in this plan.
 
-- [ ] **Step 1: Create the character card component**
+- [x] **Step 1: Create the character card component**
 
 ```typescript
 // components/reader/CharacterCard.tsx
@@ -638,7 +646,7 @@ export function CharacterCard({
 
 The ochre ring is applied via a wrapping `div` (`ring-secondary`) rather than overriding `Avatar`'s own internal border styling, since `Avatar`'s pseudo-element border isn't designed to be recolored per-instance.
 
-- [ ] **Step 2: Redesign the characters page with a loading skeleton and card grid**
+- [x] **Step 2: Redesign the characters page with a loading skeleton and card grid**
 
 ```typescript
 // app/(reader)/books/[bookId]/characters/page.tsx
@@ -674,12 +682,12 @@ export default function CharactersPage() {
 
 `characters` is now `Character[] | null` instead of defaulting to `[]`, so the skeleton renders during the fetch (`null`) and switches to the real grid (or an empty grid) once resolved — this preserves the `data.characters ?? []` guard from the earlier security-review fix (Task 9.1), just moved to the point where state is actually set after a successful fetch.
 
-- [ ] **Step 3: Run typecheck and existing tests**
+- [x] **Step 3: Run typecheck and existing tests**
 
 Run: `npx tsc --noEmit -p .` — Expected: no errors.
 Run: `npx vitest run tests/app/characters.test.ts` — Expected: PASS (this test exercises the `/api/characters` route directly, not this page component, so it's unaffected by this UI change).
 
-- [ ] **Step 4: Verify in browser**
+- [x] **Step 4: Verify in browser**
 
 Using Chrome DevTools MCP: navigate to `http://localhost:3000/books/c5177699-a178-4165-b158-6ae80e100781/characters`.
 - Immediately take a snapshot — expected: 4 pulsing skeleton placeholders in a grid, not a spinner or blank page.
@@ -687,15 +695,36 @@ Using Chrome DevTools MCP: navigate to `http://localhost:3000/books/c5177699-a17
 - `list_console_messages` — expected: the expected 401 network log only, no `Uncaught TypeError` (this exact regression was the Phase 9 finding — confirm it's still fixed after this rewrite).
 - Toggle dark mode — expected: skeleton and card borders remain visible against the dark background (not invisible due to a missing dark-mode token).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add components/reader/CharacterCard.tsx "app/(reader)/books/[bookId]/characters/page.tsx"
 git commit -m "feat: redesign character list with card grid and skeleton loading state"
 ```
 
+**Actual:** implemented as specified. Committed as `94990aa`. Task-reviewed clean (spec ✅, approved) — reviewer specifically re-verified the `data.characters ?? []` regression guard from the earlier Phase 9 security/crash fix is preserved under the new `Character[] | null` loading-state type, and confirmed `tests/app/characters.test.ts` was correctly left untouched. Full report: `.superpowers/sdd/task-6-report.md`.
+
+---
+
+## Final whole-branch review
+
+Dispatched per `superpowers:subagent-driven-development` after all 6 tasks were individually reviewed and approved. Range reviewed: `66fc2cd..94990aa` (7 commits).
+
+**Verdict: Ready to merge — with fixes.** No Critical or Important code-quality issues; typecheck and full test suite (14 files/29 tests) confirmed clean across the whole range; no cross-task regressions; security-sensitive surface (`/api/characters`, `/api/progress`, `lib/supabase/**`) confirmed untouched.
+
+**One Important finding, fixed:** the approved design spec (§3) required a "Read"/"Characters" tab pair on book-scoped pages for one-tap switching between the reading view and character list. This plan (written by the same author as the spec) silently dropped that requirement — no task's brief included it, so all 6 per-task reviews came back clean while an approved-spec feature was never built. This is exactly the class of gap a whole-branch review exists to catch: each task matched *its own scoped brief* correctly, but the brief set was incomplete relative to the spec.
+
+**Fix:** `app/(reader)/books/[bookId]/layout.tsx` (new file, pure addition — no modification to any already-reviewed page). Resolves the "Read" tab's target via a product decision made explicitly for this fix (asked and answered mid-review, since it wasn't covered by the original spec/plan): resume the reader's last `reading_progress` position if authenticated and a row exists for this book; otherwise link to the book's first chunk by `order_index`. Unauthenticated visitors still get a working "Read" link, since reading itself isn't auth-gated in this app (only `reading_progress`/`characters` are). Committed as `a50007c`, task-reviewed clean (spec ✅, approved) — reviewer traced the fallback chain against the real schema/RLS policies and confirmed the two already-approved pages are byte-for-byte unchanged. Full reports: `.superpowers/sdd/fix-tab-pair-report.md`; ledger: `.superpowers/sdd/progress.md`.
+
+**Minor findings from the whole-branch review, not acted on — carried to Phase 6 QA:**
+- Page `<h1>` headings use `font-serif`, which contradicts this plan's own Global Constraints wording (which lists "headings" under the sans/chrome rule) — an inconsistency in this plan document itself (constraint text vs. its own code samples), not a code defect. The serif treatment reads as an intentional literary choice and is applied consistently across both pages; left as-is.
+- The pre-existing `chunk!` non-null-assertion crash on a null chunk (`app/(reader)/books/[bookId]/read/[chunkId]/page.tsx`) predates this whole redesign and remains a latent 500 on a bad/cross-book `chunkId` once books are published.
+- Dead `--font-source-serif`/`--font-space-grotesk` CSS custom properties in `app/layout.tsx` (harmless — `next/font`'s literal-family-name `@font-face` makes them unnecessary; `globals.css` already uses the literal names instead).
+- The "Abridged Edition" badge (ochre, `bg-secondary`) can visually blend into a `BookCard` poster when that card's hash-selected color also happens to be ochre — low impact, unverifiable until a book is actually published.
+
 ---
 
 ## Deferred to Phase 6 QA (not part of this plan)
 
-- Full visual verification of the library card grid, reading view progress bar with real content, and populated character cards — all blocked on a book actually reaching `is_published = true`, which is blocked on the OpenAI billing limit (portraits) per current project state. Do not force-publish a book to work around this.
+- Full visual verification of the library card grid, reading view progress bar with real content, populated character cards, and the new Read/Characters tab pair's "resume progress" link — all blocked on a book actually reaching `is_published = true`, which is blocked on the OpenAI billing limit (portraits) per current project state. Do not force-publish a book to work around this.
+- The four Minor findings listed above under "Final whole-branch review."
