@@ -9,10 +9,9 @@ export async function POST(req: Request) {
   const { bookId, chunkId } = await req.json();
 
   // Never trust that chunkId actually belongs to bookId -- reading_progress.last_chunk_id
-  // has no DB constraint tying it to book_id, and /api/characters trusts this row's
-  // chunk position to gate spoilers. Writing a mismatched pair here would let a user
-  // point their own progress at a chunk from a different (e.g. longer) book and leak
-  // that other book's full character list.
+  // has no DB constraint tying it to book_id. Writing a mismatched pair here would record
+  // a chunk from a different book as this user's reading position for bookId, corrupting
+  // their progress (e.g. "Continue Reading" resuming into the wrong book).
   const { data: chunk } = await supabase.from('chunks').select('book_id').eq('id', chunkId).maybeSingle();
   if (!chunk || chunk.book_id !== bookId) {
     return NextResponse.json({ error: 'chunkId does not belong to bookId' }, { status: 400 });
