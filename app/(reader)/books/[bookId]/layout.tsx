@@ -11,15 +11,15 @@ export default async function BookLayout({
 }) {
   const { bookId } = await params;
   const supabase = await getSupabaseServerClient();
-  const readChunkId = await resolveReadChunkId(supabase, bookId);
+  const readTarget = await resolveReadChunkId(supabase, bookId);
 
   return (
     <div>
       <nav className="mx-auto max-w-2xl px-6 py-3">
         <div className="inline-flex gap-1 rounded-full bg-muted p-1">
-          {readChunkId ? (
+          {readTarget ? (
             <Link
-              href={`/books/${bookId}/read/${readChunkId}`}
+              href={`/books/${bookId}/read/${readTarget.chunkId}`}
               className="rounded-full px-4 py-1.5 font-sans text-sm hover:bg-card"
             >
               Read
