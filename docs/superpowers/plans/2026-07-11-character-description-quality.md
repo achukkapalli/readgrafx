@@ -1,0 +1,405 @@
+# Character Description Quality + Main-Cast Extraction Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Rewrite `pipeline/extractCharacters.ts` so character extraction only surfaces the main cast (dropping side characters and fixing a duplicate-row bug and a narrator-mis-extraction bug), and so descriptions read as personality-forward hooks instead of a dry physical-attribute checklist — then regenerate the 3 already-processed test books with the fixed pipeline.
+
+**Architecture:** Two-pass extraction. A new cast pass (one LLM call, full book text) returns just the main-cast roster. The existing per-chunk description pass is modified to only report roster names, gains a new personality-first prompt, and gains an in-process `Set` guard so a roster name is written to the DB at most once — this is what makes the previously-observed Poole duplicate structurally impossible now.
+
+**Tech Stack:** Groq (`meta-llama/llama-4-scout-17b-16e-instruct`, unchanged), `createJsonChatCompletion` retry helper (unchanged, `pipeline/lib/groqRetry.ts`), Vitest with `groq-sdk` mocked (existing pattern in `tests/pipeline/extractCharacters.test.ts`).
+
+## Global Constraints
+
+- Model stays `meta-llama/llama-4-scout-17b-16e-instruct` — do not change model.
+- Cast pass is exactly one extra LLM call per book (not per chunk), input = the full abridged book text (all chunks joined with `\n\n`, sorted by `orderIndex`).
+- Roster is `string[]` of canonical names. An unnamed first-person narrator who is a main character must be represented as the exact string `"The Narrator"`.
+- A roster name is written to `characters`/`character_snapshots` at most once, at the first chunk where it's matched — enforced by an in-process `Set<string>` in `extractCharactersForBook`, not left to the LLM's own recall.
+- Descriptions: 2-3 sentences, personality/role/motivation-first. Only mention appearance if the text gives something vivid or distinctive. Never write "not mentioned" or invent unstated physical traits — ground everything in what the character does or their relationships to others.
+- Still spoiler-safe: the description pass only ever sees `textSoFar` + the current chunk (unchanged mechanism from the existing code) — never text from later in the book.
+- No schema changes (`characters`/`character_snapshots` tables untouched).
+- No changes to `app/(reader)/books/[bookId]/characters/page.tsx` or `lib/getBookCharacters.ts` — this plan only changes what gets written, not how it's read/displayed.
+- `pipeline/backfillCharacters.ts` gets no dedicated test file — orchestration scripts in this codebase (e.g. `pipeline/run.ts`) are not unit-tested; their constituent functions are. Consistent with existing precedent, not an oversight.
+- The 3 books to backfill, by id (already in the DB from prior sessions):
+  - Yellow Wallpaper: `c5177699-a178-4165-b158-6ae80e100781`
+  - Metamorphosis: `518265b9-326c-44a6-b287-8aa4e8c46d7d`
+  - Jekyll & Hyde: `cfa0a136-544f-4089-9fac-54c9d4b3b731`
+
+---
+
+### Task 1: Two-pass extraction — cast pass, roster-gated dedup, personality-first descriptions
+
+**Files:**
+- Create: `pipeline/prompts/extractCast.ts`
+- Modify: `pipeline/prompts/extractCharacters.ts`
+- Modify: `pipeline/extractCharacters.ts`
+- Test: `tests/pipeline/extractCharacters.test.ts` (full rewrite)
+
+**Interfaces:**
+- Produces: `buildCastListPrompt(fullBookText: string): string` (new, in `pipeline/prompts/extractCast.ts`) — not consumed outside this task, called internally by `extractCharactersForBook`.
+- Produces: `buildCharacterExtractionPrompt(textSoFar: string, currentChunkText: string, roster: string[]): string` — signature gains the `roster` parameter (previously 2-arg).
+- Produces/keeps unchanged: `extractCharactersForBook(bookId: string, chunksInOrder: {id, orderIndex, text}[], deps: {insertCharacter}): Promise<void>` — same exported signature, consumed by Task 2's backfill script and by `pipeline/run.ts` (already wired, untouched).
+- Produces/keeps unchanged: `insertCharacterAndSnapshot(row: {bookId, name, description, firstAppearanceChunkId}): Promise<{id: string}>` — untouched, consumed by Task 2.
+
+- [ ] **Step 1: Write the failing test (full rewrite of the test file)**
+
+```typescript
+// tests/pipeline/extractCharacters.test.ts
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const { createMock } = vi.hoisted(() => ({ createMock: vi.fn() }));
+
+vi.mock('groq-sdk', () => {
+  class MockGroq {
+    chat = {
+      completions: {
+        create: createMock,
+      },
+    };
+  }
+  return { __esModule: true, default: MockGroq };
+});
+
+import { extractCharactersForBook } from '../../pipeline/extractCharacters';
+
+beforeEach(() => {
+  createMock.mockReset();
+});
+
+describe('extractCharactersForBook', () => {
+  it('runs a cast pass over the full book before the per-chunk description pass', async () => {
+    createMock
+      .mockResolvedValueOnce({ choices: [{ message: { content: '["Dr. Jekyll"]' } }] }) // cast pass
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name": "Dr. Jekyll", "description": "A physician hiding something from his oldest friends."}]' } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[]' } }] });
+
+    const chunks = [
+      { id: 'c1', orderIndex: 0, text: 'Dr. Jekyll walked into the room.' },
+      { id: 'c2', orderIndex: 1, text: 'He sat down at his desk.' },
+    ];
+    const inserted: any[] = [];
+    const mockInsertCharacter = vi.fn(async (row) => { inserted.push(row); return { id: `char-${inserted.length}` }; });
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    expect(createMock).toHaveBeenCalledTimes(3);
+
+    const castPassPrompt = createMock.mock.calls[0][0].messages[0].content;
+    expect(castPassPrompt).toContain('Dr. Jekyll walked into the room.\n\nHe sat down at his desk.');
+
+    const firstChunkPrompt = createMock.mock.calls[1][0].messages[0].content;
+    expect(firstChunkPrompt).toContain('["Dr. Jekyll"]');
+    expect(firstChunkPrompt).toContain('Text seen so far:\n"""\n\n"""'); // empty on first chunk
+
+    const secondChunkPrompt = createMock.mock.calls[2][0].messages[0].content;
+    expect(secondChunkPrompt).toContain('Text seen so far:\n"""\nDr. Jekyll walked into the room.\n"""');
+
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].name).toBe('Dr. Jekyll');
+    expect(inserted[0].firstAppearanceChunkId).toBe('c1');
+  });
+
+  it('processes chunks in order_index order even if the input array is out of order', async () => {
+    createMock
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[]' } }] }) // cast pass
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[]' } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[]' } }] });
+
+    const chunks = [
+      { id: 'c2', orderIndex: 1, text: 'Second.' },
+      { id: 'c1', orderIndex: 0, text: 'First.' },
+    ];
+    const mockInsertCharacter = vi.fn(async () => ({ id: 'char-1' }));
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    const firstChunkPrompt = createMock.mock.calls[1][0].messages[0].content;
+    expect(firstChunkPrompt).toContain('New passage just read:\n"""\nFirst.\n"""');
+    const secondChunkPrompt = createMock.mock.calls[2][0].messages[0].content;
+    expect(secondChunkPrompt).toContain('New passage just read:\n"""\nSecond.\n"""');
+  });
+
+  it('never inserts the same character twice even if the LLM reports it again in a later chunk', async () => {
+    createMock
+      .mockResolvedValueOnce({ choices: [{ message: { content: '["Hyde"]' } }] }) // cast pass
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name": "Hyde", "description": "Something instinctively repellent about him."}]' } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name": "Hyde", "description": "A different description the model incorrectly repeats."}]' } }] });
+
+    const chunks = [
+      { id: 'c1', orderIndex: 0, text: 'Hyde appeared.' },
+      { id: 'c2', orderIndex: 1, text: 'Hyde appeared again.' },
+    ];
+    const inserted: any[] = [];
+    const mockInsertCharacter = vi.fn(async (row) => { inserted.push(row); return { id: `char-${inserted.length}` }; });
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].firstAppearanceChunkId).toBe('c1');
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: FAIL — the current `extractCharactersForBook` makes only 2 Groq calls (no cast pass), so `createMock` call-count and call-index assertions fail; `buildCharacterExtractionPrompt` doesn't accept a `roster` argument yet.
+
+- [ ] **Step 3: Create the cast-pass prompt**
+
+```typescript
+// pipeline/prompts/extractCast.ts
+export function buildCastListPrompt(fullBookText: string): string {
+  return `You have read the entire book below.
+
+Full text:
+"""
+${fullBookText}
+"""
+
+List only the MAIN characters -- protagonists, antagonists, and other characters central and recurring throughout the story. Do not include minor or one-scene characters.
+
+If a main character is a first-person narrator who is never given a proper name anywhere in the text, use the exact string "The Narrator" for them instead of inventing a name.
+
+Respond with ONLY a JSON array of strings -- no explanation, no reasoning, no preamble, not even one sentence of commentary before or after it. If there is no clear main cast, your entire response must be exactly: []
+
+Format: [string, ...]`;
+}
+```
+
+- [ ] **Step 4: Update the description-pass prompt**
+
+```typescript
+// pipeline/prompts/extractCharacters.ts
+export function buildCharacterExtractionPrompt(textSoFar: string, currentChunkText: string, roster: string[]): string {
+  return `You are reading a novel sequentially and have only seen the text below so far (nothing after it exists yet for this task).
+
+Text seen so far:
+"""
+${textSoFar}
+"""
+
+New passage just read:
+"""
+${currentChunkText}
+"""
+
+The main cast of this book is: ${JSON.stringify(roster)}
+
+List every name from that main-cast list who appears for the FIRST TIME in the new passage (not mentioned in the text seen so far). Ignore any other named character not on that list. For each, write a 2-3 sentence description that would make a reader curious about this character -- their personality, role, and what drives them. Only mention appearance if the text gives something vivid or distinctive. Ground everything in what the character does or their relationships to others -- never write "not mentioned" or invent unstated physical traits.
+
+Respond with ONLY a JSON array -- no explanation, no reasoning, no preamble, not even one sentence of commentary before or after it. If no main-cast character from the list appears for the first time in the new passage, your entire response must be exactly: []
+
+Format: [{"name": string, "description": string}]`;
+}
+```
+
+- [ ] **Step 5: Wire the cast pass and dedup guard into `extractCharactersForBook`**
+
+Replace the top of `pipeline/extractCharacters.ts` (everything above `insertCharacterAndSnapshot`, which stays untouched) with:
+
+```typescript
+// pipeline/extractCharacters.ts
+import Groq from 'groq-sdk';
+import { createClient } from '@supabase/supabase-js';
+import { buildCastListPrompt } from './prompts/extractCast';
+import { buildCharacterExtractionPrompt } from './prompts/extractCharacters';
+import { createJsonChatCompletion } from './lib/groqRetry';
+
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+
+type ChunkInput = { id: string; orderIndex: number; text: string };
+type InsertCharacterFn = (row: { bookId: string; name: string; description: string; firstAppearanceChunkId: string }) => Promise<{ id: string }>;
+
+export async function extractCharactersForBook(
+  bookId: string,
+  chunksInOrder: ChunkInput[],
+  deps: { insertCharacter: InsertCharacterFn }
+) {
+  const sorted = [...chunksInOrder].sort((a, b) => a.orderIndex - b.orderIndex);
+  const fullBookText = sorted.map(c => c.text).join('\n\n');
+
+  const roster = await createJsonChatCompletion<string[]>(groq, {
+    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    max_tokens: 512,
+    messages: [{ role: 'user', content: buildCastListPrompt(fullBookText) }],
+  });
+
+  const captured = new Set<string>();
+  let textSoFar = '';
+
+  for (const chunk of sorted) {
+    const prompt = buildCharacterExtractionPrompt(textSoFar, chunk.text, roster);
+    const newCharacters = await createJsonChatCompletion<{ name: string; description: string }[]>(groq, {
+      model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+      max_tokens: 1024,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    for (const c of newCharacters) {
+      if (captured.has(c.name)) continue;
+      captured.add(c.name);
+      await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
+    }
+    textSoFar += (textSoFar ? '\n\n' : '') + chunk.text;
+  }
+}
+```
+
+`insertCharacterAndSnapshot` below this point in the file is unchanged — do not modify it.
+
+- [ ] **Step 6: Run tests to verify they pass**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: PASS (3 tests)
+
+- [ ] **Step 7: Typecheck and run the full suite**
+
+Run: `npx tsc --noEmit -p .`
+Expected: no errors.
+
+Run: `npx vitest run`
+Expected: all tests pass.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add pipeline/prompts/extractCast.ts pipeline/prompts/extractCharacters.ts pipeline/extractCharacters.ts tests/pipeline/extractCharacters.test.ts
+git commit -m "feat: two-pass character extraction with main-cast roster and personality-first descriptions"
+```
+
+---
+
+### Task 2: Backfill script + regenerate the 3 existing test books
+
+**Files:**
+- Create: `pipeline/backfillCharacters.ts`
+
+**Interfaces:**
+- Consumes: `extractCharactersForBook` and `insertCharacterAndSnapshot` from Task 1 (`pipeline/extractCharacters.ts`), unchanged exported signatures.
+- Produces: `backfillCharactersForBook(bookId: string): Promise<void>` — not consumed elsewhere in this plan; invoked directly via CLI (`npx tsx pipeline/backfillCharacters.ts <bookId>`), same pattern as `pipeline/run.ts`.
+
+- [ ] **Step 1: Create the backfill script**
+
+```typescript
+// pipeline/backfillCharacters.ts
+import { createClient } from '@supabase/supabase-js';
+import { extractCharactersForBook, insertCharacterAndSnapshot } from './extractCharacters';
+
+export async function backfillCharactersForBook(bookId: string) {
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+
+  const { error: deleteErr } = await supabase.from('characters').delete().eq('book_id', bookId);
+  if (deleteErr) throw deleteErr;
+
+  const { data: chunks, error: chunksErr } = await supabase
+    .from('chunks')
+    .select('id, order_index, abridged_text')
+    .eq('book_id', bookId)
+    .order('order_index');
+  if (chunksErr) throw chunksErr;
+  if (!chunks || chunks.length === 0) throw new Error(`No chunks found for book ${bookId}`);
+
+  const chunkInputs = chunks.map(c => ({ id: c.id, orderIndex: c.order_index, text: c.abridged_text }));
+  await extractCharactersForBook(bookId, chunkInputs, { insertCharacter: insertCharacterAndSnapshot });
+}
+
+if (require.main === module) {
+  const bookId = process.argv[2];
+  if (!bookId) throw new Error('Usage: npx tsx pipeline/backfillCharacters.ts <bookId>');
+  backfillCharactersForBook(bookId)
+    .then(() => console.log(`Backfill complete for book ${bookId}`))
+    .catch(err => {
+      console.error(err);
+      process.exit(1);
+    });
+}
+```
+
+No test file for this script — see Global Constraints: it's a thin orchestration wrapper (delete + fetch chunks + call the already-tested `extractCharactersForBook`), matching the existing precedent set by `pipeline/run.ts`'s `runPipelineForBook`, which also has no dedicated test.
+
+- [ ] **Step 2: Typecheck**
+
+Run: `npx tsc --noEmit -p .`
+Expected: no errors.
+
+- [ ] **Step 3: Commit the script**
+
+```bash
+git add pipeline/backfillCharacters.ts
+git commit -m "feat: add backfillCharactersForBook script to regenerate a book's characters"
+```
+
+- [ ] **Step 4: Run the backfill against the 3 real books**
+
+This performs a real, irreversible delete-and-regenerate against the live Supabase project and makes real Groq API calls. Run one at a time and check each completes before starting the next:
+
+```bash
+npx tsx pipeline/backfillCharacters.ts c5177699-a178-4165-b158-6ae80e100781
+npx tsx pipeline/backfillCharacters.ts 518265b9-326c-44a6-b287-8aa4e8c46d7d
+npx tsx pipeline/backfillCharacters.ts cfa0a136-544f-4089-9fac-54c9d4b3b731
+```
+
+Expected: each prints `Backfill complete for book <id>` with no error.
+
+- [ ] **Step 5: Verify in browser**
+
+Using Chrome DevTools MCP, navigate to `/books/c5177699-a178-4165-b158-6ae80e100781/characters` (Yellow Wallpaper, already `is_published = true` for testing) and confirm:
+- No character named literally "I" — the narrator (if surfaced) appears as "The Narrator".
+- Descriptions read as personality-forward hooks, not physical-attribute lists, and contain no "not mentioned" boilerplate.
+
+Then spot-check Jekyll & Hyde's `characters` rows (book id `cfa0a136-544f-4089-9fac-54c9d4b3b731`) directly via the Supabase REST API:
+
+```bash
+export $(grep -E "^NEXT_PUBLIC_SUPABASE_URL=|^SUPABASE_SERVICE_ROLE_KEY=" .env.local | xargs -d'\n')
+curl -s "${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/characters?select=name&book_id=eq.cfa0a136-544f-4089-9fac-54c9d4b3b731" \
+  -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"
+```
+
+Expected: exactly one "Poole" entry (no duplicate), and "Dr. Jekyll" now present in the list.
+
+---
+
+### Task 3: Document the pipeline change in `docs/implementationPlan.md`
+
+**Files:**
+- Modify: `docs/implementationPlan.md`
+
+**Interfaces:** None — documentation only.
+
+- [ ] **Step 1: Add a deviation note after Task 4.3**
+
+In `docs/implementationPlan.md`, find this text (end of Task 4.3, "Sequential character extraction"):
+
+```
+- [x] **Step 7: Commit**
+
+```bash
+git add pipeline/extractCharacters.ts pipeline/prompts/extractCharacters.ts tests/pipeline/extractCharacters.test.ts
+git commit -m "feat: add sequential text-so-far character extraction"
+```
+
+**Actual:** committed as `f26d5ac`.
+
+---
+```
+
+Insert a new deviation note directly after the `**Actual:** committed as \`f26d5ac\`.` line and before the `---`:
+
+```markdown
+
+**DEVIATION (2026-07-11, character description quality + main-cast extraction):** live testing showed generated descriptions were dry physical-attribute checklists ("no specific build or hair mentioned"), the character list included side characters nobody asked to see (Poole the butler, the Inspector), an unnamed first-person narrator was mis-extracted as the literal name "I", and "Poole" ended up duplicated as two separate `characters` rows for the same book. Restructured `extractCharactersForBook` into two passes: a new cast pass (`pipeline/prompts/extractCast.ts`, one extra LLM call per book over the full abridged text) returns just the main-cast roster (using the exact string `"The Narrator"` for an unnamed first-person protagonist), and the existing per-chunk description pass now only reports roster names, rewrites descriptions to be personality/role-first (2-3 sentences, appearance only if vivid, no "not mentioned" boilerplate), and gates every insert through an in-process `Set` so a name is written at most once — this is what makes the Poole-style duplicate structurally impossible now. See `docs/superpowers/specs/2026-07-11-character-description-quality.md` for the full design. The 3 already-processed books (Yellow Wallpaper, Metamorphosis, Jekyll & Hyde) were backfilled via `pipeline/backfillCharacters.ts` to replace their old-style character data.
+```
+
+- [ ] **Step 2: Commit**
+
+```bash
+git add docs/implementationPlan.md
+git commit -m "docs: note character extraction redesign deviation in implementation plan"
+```
+
+---
+
+## Deferred (not part of this plan)
+
+- Portrait (image) regeneration for the backfilled characters — still blocked on Gemini quota, unaffected by this change.
+- Any change to `character_snapshots`' schema or the public character-list page/route.
+- Re-running abridging/chunking for the 3 test books — only character extraction is redone; existing chunks are reused as-is.
