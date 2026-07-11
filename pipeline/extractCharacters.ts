@@ -1,5 +1,6 @@
 import Groq from 'groq-sdk';
 import { createClient } from '@supabase/supabase-js';
+import { buildCastListPrompt } from './prompts/extractCast';
 import { buildCharacterExtractionPrompt } from './prompts/extractCharacters';
 import { createJsonChatCompletion } from './lib/groqRetry';
 
@@ -14,16 +15,27 @@ export async function extractCharactersForBook(
   deps: { insertCharacter: InsertCharacterFn }
 ) {
   const sorted = [...chunksInOrder].sort((a, b) => a.orderIndex - b.orderIndex);
+  const fullBookText = sorted.map(c => c.text).join('\n\n');
+
+  const roster = await createJsonChatCompletion<string[]>(groq, {
+    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    max_tokens: 512,
+    messages: [{ role: 'user', content: buildCastListPrompt(fullBookText) }],
+  });
+
+  const captured = new Set<string>();
   let textSoFar = '';
 
   for (const chunk of sorted) {
-    const prompt = buildCharacterExtractionPrompt(textSoFar, chunk.text);
+    const prompt = buildCharacterExtractionPrompt(textSoFar, chunk.text, roster);
     const newCharacters = await createJsonChatCompletion<{ name: string; description: string }[]>(groq, {
       model: 'meta-llama/llama-4-scout-17b-16e-instruct',
       max_tokens: 1024,
       messages: [{ role: 'user', content: prompt }],
     });
     for (const c of newCharacters) {
+      if (captured.has(c.name)) continue;
+      captured.add(c.name);
       await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
     }
     textSoFar += (textSoFar ? '\n\n' : '') + chunk.text;
