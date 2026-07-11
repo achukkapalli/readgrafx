@@ -275,7 +275,7 @@ git commit -m "feat: two-pass character extraction with main-cast roster and per
 
 **Interfaces:**
 - Consumes: `extractCharactersForBook` and `insertCharacterAndSnapshot` from Task 1 (`pipeline/extractCharacters.ts`), unchanged exported signatures.
-- Produces: `backfillCharactersForBook(bookId: string): Promise<void>` — not consumed elsewhere in this plan; invoked directly via CLI (`npx tsx pipeline/backfillCharacters.ts <bookId>`), same pattern as `pipeline/run.ts`.
+- Produces: `backfillCharactersForBook(bookId: string): Promise<void>` — not consumed elsewhere in this plan; invoked directly via CLI (`npx tsx --env-file=.env.local pipeline/backfillCharacters.ts <bookId>` — the `--env-file` flag is required, `tsx` does not auto-load `.env.local` the way Next.js does, per `docs/implementationPlan.md:411`), same pattern as `pipeline/run.ts`.
 
 - [ ] **Step 1: Create the backfill script**
 
@@ -333,9 +333,9 @@ git commit -m "feat: add backfillCharactersForBook script to regenerate a book's
 This performs a real, irreversible delete-and-regenerate against the live Supabase project and makes real Groq API calls. Run one at a time and check each completes before starting the next:
 
 ```bash
-npx tsx pipeline/backfillCharacters.ts c5177699-a178-4165-b158-6ae80e100781
-npx tsx pipeline/backfillCharacters.ts 518265b9-326c-44a6-b287-8aa4e8c46d7d
-npx tsx pipeline/backfillCharacters.ts cfa0a136-544f-4089-9fac-54c9d4b3b731
+npx tsx --env-file=.env.local pipeline/backfillCharacters.ts c5177699-a178-4165-b158-6ae80e100781
+npx tsx --env-file=.env.local pipeline/backfillCharacters.ts 518265b9-326c-44a6-b287-8aa4e8c46d7d
+npx tsx --env-file=.env.local pipeline/backfillCharacters.ts cfa0a136-544f-4089-9fac-54c9d4b3b731
 ```
 
 Expected: each prints `Backfill complete for book <id>` with no error.
