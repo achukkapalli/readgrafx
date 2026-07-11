@@ -15,7 +15,8 @@
 - Roster is `string[]` of canonical names. An unnamed first-person narrator who is a main character must be represented as the exact string `"The Narrator"`.
 - A roster name is written to `characters`/`character_snapshots` at most once, at the first chunk where it's matched — enforced by an in-process `Set<string>` in `extractCharactersForBook`, not left to the LLM's own recall.
 - Descriptions: 2-3 sentences, personality/role/motivation-first. Only mention appearance if the text gives something vivid or distinctive. Never write "not mentioned" or invent unstated physical traits — ground everything in what the character does or their relationships to others.
-- Still spoiler-safe: the description pass only ever sees `textSoFar` + the current chunk (unchanged mechanism from the existing code) — never text from later in the book.
+- Still spoiler-safe: the description pass only ever sees `textSoFar` + the current chunk — never text from later in the book. As of Task 2b, `textSoFar` is a bounded rolling window (last 20 chunks), not the full accumulated history; this is still strictly a subset of "text seen so far," so spoiler-safety is unaffected.
+- **`textSoFar` is a rolling window of the last 20 processed chunks, not the full cumulative book-so-far** (added by Task 2b, after Task 2's real-world backfill run discovered the original unbounded design hits Groq's 500,000 tokens/day cap on a 131-chunk book). Dedup does not depend on this window — it's enforced by the `captured` `Set` in code — so bounding the window does not reintroduce the duplicate-character bug.
 - No schema changes (`characters`/`character_snapshots` tables untouched).
 - No changes to `app/(reader)/books/[bookId]/characters/page.tsx` or `lib/getBookCharacters.ts` — this plan only changes what gets written, not how it's read/displayed.
 - `pipeline/backfillCharacters.ts` gets no dedicated test file — orchestration scripts in this codebase (e.g. `pipeline/run.ts`) are not unit-tested; their constituent functions are. Consistent with existing precedent, not an oversight.
@@ -356,6 +357,124 @@ curl -s "${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/characters?select=name&book_id=eq.c
 
 Expected: exactly one "Poole" entry (no duplicate), and "Dr. Jekyll" now present in the list.
 
+**Actual:** Yellow Wallpaper and Metamorphosis backfilled successfully. Jekyll & Hyde's backfill failed twice — Groq's `meta-llama/llama-4-scout-17b-16e-instruct` model caps at 500,000 tokens/day on this org's tier, and this book's 131 chunks, run through the unbounded `textSoFar` accumulation, cost an estimated ~550,000+ tokens for one complete pass (more than the entire daily cap by itself). Root cause: `extractCharactersForBook`'s per-chunk loop resends the entire cumulative book-so-far text on every call (O(n²) growth) — a pre-existing design, already flagged as a "Known unaddressed risk" in `docs/implementationPlan.md:446` before this plan. Jekyll & Hyde's `characters` table is now empty (the delete-then-regenerate script has no atomic-swap safety net, and both failed attempts left it in a deleted-not-yet-regenerated state). See Task 2b below for the fix and retry. Committed as `d3638e0`.
+
+---
+
+### Task 2b: Bound per-chunk context to a rolling window, then retry Jekyll & Hyde
+
+**Why:** Task 2's real backfill run against Jekyll & Hyde (131 chunks) hit Groq's 500,000 tokens/day cap mid-run, because `extractCharactersForBook`'s per-chunk loop resent the *entire* accumulated `textSoFar` on every call — an O(n²) growth pattern that costs an estimated ~550,000+ tokens for one full pass over this book, more than the entire daily budget by itself. The fix: bound `textSoFar` to a rolling window of the last 20 processed chunks instead of the full history. This is safe now in a way it wouldn't have been before Task 1: dedup no longer depends on the LLM remembering "I already mentioned this person" — Task 1's `captured` `Set` already enforces that in code — so the LLM only needs enough *recent* context to write a good description, not the entire book-so-far.
+
+Estimated new cost for Jekyll & Hyde: ~131 chunks × (window of ≤20 chunks × ~61 tokens/chunk ≈ 1,220 tokens + current chunk + ~150 tokens of prompt boilerplate) ≈ ~187,000 tokens for the description pass, plus ~8,100 tokens for the (unchanged) cast pass — comfortably under the 500,000 daily cap on its own.
+
+**Files:**
+- Modify: `pipeline/extractCharacters.ts`
+- Test: `tests/pipeline/extractCharacters.test.ts` (append one new test)
+
+**Interfaces:**
+- Consumes: `extractCharactersForBook`'s existing signature (unchanged) from Task 1.
+- Produces: no interface change — same exported signature, only the internal context-accumulation strategy changes.
+
+- [ ] **Step 1: Write the failing test**
+
+Append this test to the existing `describe('extractCharactersForBook', ...)` block in `tests/pipeline/extractCharacters.test.ts` (after the three tests already there):
+
+```typescript
+  it('bounds the per-chunk context to the last 20 chunks instead of the full accumulated book', async () => {
+    createMock.mockResolvedValue({ choices: [{ message: { content: '[]' } }] }); // cast pass + all 25 chunk calls
+
+    const chunks = Array.from({ length: 25 }, (_, i) => ({
+      id: `c${i + 1}`,
+      orderIndex: i,
+      text: `Chunk-${i + 1}-marker.`,
+    }));
+    const mockInsertCharacter = vi.fn(async () => ({ id: 'char-1' }));
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    // 26 total calls: 1 cast pass + 25 chunks. The last call (chunk 25's prompt) is index 25.
+    const lastChunkPrompt = createMock.mock.calls[25][0].messages[0].content;
+    expect(lastChunkPrompt).not.toContain('Chunk-1-marker.'); // outside the 20-chunk window, dropped
+    expect(lastChunkPrompt).not.toContain('Chunk-4-marker.'); // also outside the window
+    expect(lastChunkPrompt).toContain('Chunk-5-marker.'); // oldest chunk still inside the window
+    expect(lastChunkPrompt).toContain('Chunk-24-marker.'); // most recent chunk before this one
+  });
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: FAIL — the current implementation accumulates the full `textSoFar` unbounded, so `Chunk-1-marker.` would still be present in chunk 25's prompt.
+
+- [ ] **Step 3: Implement the rolling window**
+
+Replace the body of `extractCharactersForBook` in `pipeline/extractCharacters.ts` (everything from `const captured = new Set<string>();` through the end of the function) with:
+
+```typescript
+  const captured = new Set<string>();
+  const CONTEXT_WINDOW_CHUNKS = 20;
+  const recentChunks: string[] = [];
+
+  for (const chunk of sorted) {
+    const textSoFar = recentChunks.join('\n\n');
+    const prompt = buildCharacterExtractionPrompt(textSoFar, chunk.text, roster);
+    const newCharacters = await createJsonChatCompletion<{ name: string; description: string }[]>(groq, {
+      model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+      max_tokens: 1024,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    for (const c of newCharacters) {
+      if (captured.has(c.name)) continue;
+      captured.add(c.name);
+      await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
+    }
+    recentChunks.push(chunk.text);
+    if (recentChunks.length > CONTEXT_WINDOW_CHUNKS) recentChunks.shift();
+  }
+```
+
+Everything above this (building `fullBookText`, the cast-pass call) is unchanged from Task 1.
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: PASS (4 tests — the 3 from Task 1 plus this new one; the 3 existing tests use only 2 chunks, well under the 20-chunk window, so they're unaffected by this change).
+
+- [ ] **Step 5: Typecheck and run the full suite**
+
+Run: `npx tsc --noEmit -p .`
+Expected: no errors.
+
+Run: `npx vitest run`
+Expected: all tests pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add pipeline/extractCharacters.ts tests/pipeline/extractCharacters.test.ts
+git commit -m "fix: bound character-extraction context to a rolling window to avoid O(n^2) token growth"
+```
+
+- [ ] **Step 7: Retry the Jekyll & Hyde backfill**
+
+```bash
+npx tsx --env-file=.env.local pipeline/backfillCharacters.ts cfa0a136-544f-4089-9fac-54c9d4b3b731
+```
+
+Expected: prints `Backfill complete for book cfa0a136-544f-4089-9fac-54c9d4b3b731` with no error.
+
+- [ ] **Step 8: Verify Jekyll & Hyde via curl and browser**
+
+```bash
+export $(grep -E "^NEXT_PUBLIC_SUPABASE_URL=|^SUPABASE_SERVICE_ROLE_KEY=" .env.local | xargs -d'\n')
+curl -s "${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/characters?select=name&book_id=eq.cfa0a136-544f-4089-9fac-54c9d4b3b731" \
+  -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"
+```
+
+Expected: a non-empty main cast including "Dr. Jekyll", exactly one "Poole" entry (no duplicate).
+
+If Chrome DevTools MCP tools are available and a dev server is running, also navigate to `/books/cfa0a136-544f-4089-9fac-54c9d4b3b731/characters` and visually confirm descriptions read as personality-forward hooks, not physical-attribute lists. Jekyll & Hyde is not currently `is_published`, so this may 404/redirect depending on routing — the curl check above is the load-bearing verification; treat the browser check as a bonus, not a blocker.
+
 ---
 
 ### Task 3: Document the pipeline change in `docs/implementationPlan.md`
@@ -386,7 +505,7 @@ Insert a new deviation note directly after the `**Actual:** committed as \`f26d5
 
 ```markdown
 
-**DEVIATION (2026-07-11, character description quality + main-cast extraction):** live testing showed generated descriptions were dry physical-attribute checklists ("no specific build or hair mentioned"), the character list included side characters nobody asked to see (Poole the butler, the Inspector), an unnamed first-person narrator was mis-extracted as the literal name "I", and "Poole" ended up duplicated as two separate `characters` rows for the same book. Restructured `extractCharactersForBook` into two passes: a new cast pass (`pipeline/prompts/extractCast.ts`, one extra LLM call per book over the full abridged text) returns just the main-cast roster (using the exact string `"The Narrator"` for an unnamed first-person protagonist), and the existing per-chunk description pass now only reports roster names, rewrites descriptions to be personality/role-first (2-3 sentences, appearance only if vivid, no "not mentioned" boilerplate), and gates every insert through an in-process `Set` so a name is written at most once — this is what makes the Poole-style duplicate structurally impossible now. See `docs/superpowers/specs/2026-07-11-character-description-quality.md` for the full design. The 3 already-processed books (Yellow Wallpaper, Metamorphosis, Jekyll & Hyde) were backfilled via `pipeline/backfillCharacters.ts` to replace their old-style character data.
+**DEVIATION (2026-07-11, character description quality + main-cast extraction):** live testing showed generated descriptions were dry physical-attribute checklists ("no specific build or hair mentioned"), the character list included side characters nobody asked to see (Poole the butler, the Inspector), an unnamed first-person narrator was mis-extracted as the literal name "I", and "Poole" ended up duplicated as two separate `characters` rows for the same book. Restructured `extractCharactersForBook` into two passes: a new cast pass (`pipeline/prompts/extractCast.ts`, one extra LLM call per book over the full abridged text) returns just the main-cast roster (using the exact string `"The Narrator"` for an unnamed first-person protagonist), and the existing per-chunk description pass now only reports roster names, rewrites descriptions to be personality/role-first (2-3 sentences, appearance only if vivid, no "not mentioned" boilerplate), and gates every insert through an in-process `Set` so a name is written at most once — this is what makes the Poole-style duplicate structurally impossible now. See `docs/superpowers/specs/2026-07-11-character-description-quality.md` for the full design. The 3 already-processed books (Yellow Wallpaper, Metamorphosis, Jekyll & Hyde) were backfilled via `pipeline/backfillCharacters.ts` to replace their old-style character data. **Mid-plan discovery (Task 2b):** the live Jekyll & Hyde backfill (131 chunks) hit Groq's 500,000 tokens/day cap, because the per-chunk loop resent the entire accumulated `textSoFar` on every call — an O(n²) growth pattern already flagged as a "Known unaddressed risk" at line 446 above, before this plan. Fixed by bounding `textSoFar` to a rolling window of the last 20 chunks (safe now that Task 1's `captured` `Set` handles dedup in code rather than relying on the LLM's memory of the full history).
 ```
 
 - [ ] **Step 2: Commit**
