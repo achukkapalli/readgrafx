@@ -33,7 +33,7 @@
 - Consumes: `getSupabaseServerClient` (`lib/supabase/server.ts`, existing).
 - Produces: `resolveReadChunkId(supabase, bookId): Promise<{ chunkId: string; isResume: boolean } | null>` — the return shape changes from `string | null`. Consumed by Task 2 (unchanged usage, already updated here) and by nothing else in this codebase.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```typescript
 // tests/lib/resolveReadChunk.test.ts
@@ -99,12 +99,12 @@ describe('resolveReadChunkId', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/lib/resolveReadChunk.test.ts`
 Expected: FAIL — the current implementation returns a bare `string | null`, not `{ chunkId, isResume }`.
 
-- [ ] **Step 3: Update `resolveReadChunkId`'s return shape**
+- [x] **Step 3: Update `resolveReadChunkId`'s return shape**
 
 ```typescript
 // lib/resolveReadChunk.ts
@@ -140,12 +140,12 @@ export async function resolveReadChunkId(supabase: SupabaseServerClient, bookId:
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/lib/resolveReadChunk.test.ts`
 Expected: PASS (4 tests)
 
-- [ ] **Step 5: Rewrite the book overview page (was a redirect, now real content)**
+- [x] **Step 5: Rewrite the book overview page (was a redirect, now real content)**
 
 ```typescript
 // app/(reader)/books/[bookId]/page.tsx
@@ -209,7 +209,7 @@ export default async function BookOverviewPage({ params }: { params: Promise<{ b
 
 `whitespace-pre-line` preserves the line break in a multi-paragraph description (the Yellow Wallpaper's real description text has one) without needing `dangerouslySetInnerHTML` or a markdown renderer.
 
-- [ ] **Step 6: Update the book-scoped layout for the new return shape**
+- [x] **Step 6: Update the book-scoped layout for the new return shape**
 
 The layout already calls `resolveReadChunkId` for its "Read" tab; only the property access changes (`readChunkId` → `readTarget.chunkId`):
 
@@ -260,12 +260,12 @@ export default async function BookLayout({
 
 Task 2 modifies this same file further (adds the back-to-overview link) — this step only fixes the type error from Step 3's interface change.
 
-- [ ] **Step 7: Typecheck**
+- [x] **Step 7: Typecheck**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors (this is what confirms both callers were updated correctly for the new `ReadTarget` shape).
 
-- [ ] **Step 8: Verify in browser**
+- [x] **Step 8: Verify in browser**
 
 Using Chrome DevTools MCP, with a real published book (e.g. the Yellow Wallpaper book/chunk IDs used throughout this project's testing):
 - Navigate to `/books/<bookId>` — expected: real page content (title, author, description, "← Library" link, "Start Reading"/"Continue Reading" and "Meet the Characters" buttons), NOT an immediate redirect into the reading view.
@@ -273,12 +273,14 @@ Using Chrome DevTools MCP, with a real published book (e.g. the Yellow Wallpaper
 - Click "Start Reading" (or "Continue Reading") — expected: lands on `/books/<bookId>/read/<chunkId>`.
 - Use the browser's back button from there — expected: returns to `/books/<bookId>` (the overview page), not a redirect loop. This is the specific bug this task fixes — confirm it explicitly, don't just assume it from the code change.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add tests/lib/resolveReadChunk.test.ts lib/resolveReadChunk.ts "app/(reader)/books/[bookId]/page.tsx" "app/(reader)/books/[bookId]/layout.tsx"
 git commit -m "feat: add real book overview page, extend resolveReadChunkId with resume tracking"
 ```
+
+**Actual:** implemented as specified. Committed as `05b73c4`. Task-reviewed clean (spec ✅, approved) — reviewer specifically confirmed the `ReadTarget` shape is consumed correctly by both callers and that `render`/`nativeButton={false}` is used (not `asChild`). Full report: `.superpowers/sdd/task-1-report.md`.
 
 ---
 
@@ -291,7 +293,7 @@ git commit -m "feat: add real book overview page, extend resolveReadChunkId with
 - Consumes: nothing new.
 - Produces: nothing consumed elsewhere — purely additive UI on an existing file.
 
-- [ ] **Step 1: Add a book-title fetch and a back-to-overview link**
+- [x] **Step 1: Add a book-title fetch and a back-to-overview link**
 
 ```typescript
 // app/(reader)/books/[bookId]/layout.tsx
@@ -344,24 +346,26 @@ export default async function BookLayout({
 
 The `book?.title ?? 'Overview'` fallback covers the case where the book row can't be read (shouldn't happen for a published book a visitor is already looking at, but avoids `undefined` rendering literally in the link text if it ever does).
 
-- [ ] **Step 2: Typecheck**
+- [x] **Step 2: Typecheck**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors.
 
-- [ ] **Step 3: Verify in browser**
+- [x] **Step 3: Verify in browser**
 
 Using Chrome DevTools MCP: navigate to `/books/<bookId>/read/<chunkId>` and `/books/<bookId>/characters` for a real published book.
 - Take a snapshot on each — expected: a "← [Book Title]" link now appears alongside the Read/Characters pill tabs, on both pages.
 - Click it from either page — expected: lands on `/books/<bookId>` (the overview page).
 - Check both light and dark mode, and a mobile viewport width (390×844) — expected: the back-link and pill tabs both stay legible and don't wrap awkwardly or overflow.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add "app/(reader)/books/[bookId]/layout.tsx"
 git commit -m "feat: add back-to-overview link to book-scoped nav"
 ```
+
+**Actual:** implemented as specified. Committed as `68ebedd`. Task-reviewed clean (spec ✅, approved). **Later found by the final whole-branch review:** this task's back-link, plus the whole nav layout it lives in, incorrectly also wrapped the Task 1 overview page (a cross-task composition bug neither this task's nor Task 1's isolated review could see — see "Final whole-branch review" below). Full report: `.superpowers/sdd/task-2-report.md`.
 
 ---
 
@@ -378,7 +382,7 @@ git commit -m "feat: add back-to-overview link to book-scoped nav"
 - Consumes: `getSupabaseServerClient` (existing), `CharacterCard` (`components/reader/CharacterCard.tsx`, existing, unchanged — same `{ name, description, portraitUrl }` props).
 - Produces: `getBookCharacters(supabase, bookId): Promise<{ id: string; name: string; description: string; portraitUrl: string | null }[]>` — consumed only by the characters page in this plan.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```typescript
 // tests/lib/getBookCharacters.test.ts
@@ -451,12 +455,12 @@ describe('getBookCharacters', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/lib/getBookCharacters.test.ts`
 Expected: FAIL — `lib/getBookCharacters.ts` does not exist yet.
 
-- [ ] **Step 3: Implement `getBookCharacters`**
+- [x] **Step 3: Implement `getBookCharacters`**
 
 ```typescript
 // lib/getBookCharacters.ts
@@ -494,12 +498,12 @@ export async function getBookCharacters(supabase: SupabaseServerClient, bookId: 
 
 The `order(..., { ascending: true })` here is the one line that makes the whole page spoiler-safe with no position gating: it always picks the character's earliest-known snapshot, never a later, more-revealing one. This is the exact inverse of the old `app/api/characters/route.ts`, which used `ascending: false` (latest, correct *there* because it was combined with position-gating — here there's no gating at all, so it must be the earliest).
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/lib/getBookCharacters.test.ts`
 Expected: PASS (3 tests)
 
-- [ ] **Step 5: Rewrite the characters page as a Server Component**
+- [x] **Step 5: Rewrite the characters page as a Server Component**
 
 ```typescript
 // app/(reader)/books/[bookId]/characters/page.tsx
@@ -527,7 +531,7 @@ export default async function CharactersPage({ params }: { params: Promise<{ boo
 
 No `'use client'`, no `useState`/`useEffect`, no loading skeleton — there's no client-side fetch to wait on anymore, since the data is already in the server-rendered HTML. The heading changes from "Characters (met so far)" to "Characters" since it's no longer position-gated.
 
-- [ ] **Step 6: Delete the now-unused API route and its test**
+- [x] **Step 6: Delete the now-unused API route and its test**
 
 ```bash
 rm app/api/characters/route.ts
@@ -536,7 +540,7 @@ rm tests/app/characters.test.ts
 
 This is an intentional retirement, not incidental cleanup: `app/api/characters/route.ts` was the home of both Phase 9's original position-gating logic and the cross-book spoiler-leak fix (commit `bedd3e7`, which validated that a `reading_progress` row's chunk actually belonged to the requested book before trusting its `order_index`). That whole mechanism — position-gating via `reading_progress` — is what this task removes; the leak it guarded against can't happen once there's no position-based gate left to attack. Nothing else in the codebase calls `/api/characters` — the characters page (just rewritten in Step 5) was its only consumer.
 
-- [ ] **Step 7: Typecheck and run the full suite**
+- [x] **Step 7: Typecheck and run the full suite**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors.
@@ -544,20 +548,38 @@ Expected: no errors.
 Run: `npx vitest run`
 Expected: all remaining tests pass (the deleted `tests/app/characters.test.ts` no longer runs; the new `tests/lib/getBookCharacters.test.ts` and `tests/lib/resolveReadChunk.test.ts` from Task 1 do).
 
-- [ ] **Step 8: Verify in browser**
+- [x] **Step 8: Verify in browser**
 
 Using Chrome DevTools MCP, with a real published book that has characters (e.g. the Yellow Wallpaper book used throughout this project):
 - Navigate directly to `/books/<bookId>/characters` **with no login** — expected: the full character list renders immediately (no skeleton flash, no 401, no auth check of any kind), showing every character in the book.
 - `list_console_messages` — expected: no errors.
 - Confirm at least one character's description reads as an early, non-spoiling introduction rather than a later, more-revealing description (for a book with only one snapshot per character, as is the current reality for every character in this project, this is automatically satisfied — but visually confirm the text reads like an introduction, not a plot summary).
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add tests/lib/getBookCharacters.test.ts lib/getBookCharacters.ts "app/(reader)/books/[bookId]/characters/page.tsx"
 git rm app/api/characters/route.ts tests/app/characters.test.ts
 git commit -m "feat: make character list public and first-appearance-only, drop position gating"
 ```
+
+**Actual:** implemented as specified. Committed as `dbf347c`. Task-reviewed clean (spec ✅, approved) — reviewer specifically confirmed the critical `ascending: true` ordering direction (earliest snapshot, not latest) via a spy-based assertion on the query, not just output-checking, and confirmed `app/api/characters/route.ts` + its test were genuinely deleted via `git rm` with no remaining consumers. Full report: `.superpowers/sdd/task-3-report.md`.
+
+---
+
+## Final whole-branch review
+
+Reviewed the full range `d997cbd..dbf347c` (all three tasks together) on the most capable available model. Verdict: **"With fixes."**
+
+**Important finding:** `app/(reader)/books/[bookId]/layout.tsx` (Task 2's back-link + pill-tab nav) wraps *every* route under `[bookId]`, including the sibling overview `page.tsx` from Task 1 — Next.js file-based routing behavior neither Task 1's nor Task 2's isolated review could see, since each only reviewed its own task's diff. In the browser this produced a self-referential "← [Book Title]" back-link and duplicate Read/Characters tabs on the overview page itself, which is supposed to be the hub those tabs lead *to*, not another page wrapped by them.
+
+**Fix (commit `1608a82`, re-reviewed clean):** restructured via a Next.js route group — moved `layout.tsx`, `read/[chunkId]/`, and `characters/` into a new `app/(reader)/books/[bookId]/(with-tabs)/` directory. Pure renames, no content changes; URLs are unaffected since parenthesized route-group segments are stripped from the URL. The overview `page.tsx` stays directly under `app/(reader)/books/[bookId]/`, outside the group, so it's no longer wrapped by that layout. Verified via `git log --follow` that full rename history is preserved through all prior commits (a Windows-specific `git mv`-on-directory permission issue, caused by the dev server's file-watch lock, was worked around by creating destination subdirectories and moving individual leaf files instead of whole directories — git still recorded these as renames).
+
+Also bundled into the same fix commit: the stale `/api/characters` comment in `app/api/progress/route.ts` (a Minor finding from the same review) was updated to describe the actual current validation rationale rather than referencing the now-deleted route.
+
+**Minor findings noted but not acted on** (judged out of scope or cosmetic): docs drift in `architecture.md`/`implementationPlan.md` not yet reflecting this redesign; character display order on the characters page is nondeterministic (no explicit `ORDER BY name`).
+
+Post-fix: `npx tsc --noEmit -p .` and `npx vitest run` both clean. All tasks complete.
 
 ---
 
