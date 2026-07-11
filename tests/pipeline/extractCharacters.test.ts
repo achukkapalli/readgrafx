@@ -90,4 +90,24 @@ describe('extractCharactersForBook', () => {
     expect(inserted).toHaveLength(1);
     expect(inserted[0].firstAppearanceChunkId).toBe('c1');
   });
+
+  it('bounds the per-chunk context to the last 20 chunks instead of the full accumulated book', async () => {
+    createMock.mockResolvedValue({ choices: [{ message: { content: '[]' } }] }); // cast pass + all 25 chunk calls
+
+    const chunks = Array.from({ length: 25 }, (_, i) => ({
+      id: `c${i + 1}`,
+      orderIndex: i,
+      text: `Chunk-${i + 1}-marker.`,
+    }));
+    const mockInsertCharacter = vi.fn(async () => ({ id: 'char-1' }));
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    // 26 total calls: 1 cast pass + 25 chunks. The last call (chunk 25's prompt) is index 25.
+    const lastChunkPrompt = createMock.mock.calls[25][0].messages[0].content;
+    expect(lastChunkPrompt).not.toContain('Chunk-1-marker.'); // outside the 20-chunk window, dropped
+    expect(lastChunkPrompt).not.toContain('Chunk-4-marker.'); // also outside the window
+    expect(lastChunkPrompt).toContain('Chunk-5-marker.'); // oldest chunk still inside the window
+    expect(lastChunkPrompt).toContain('Chunk-24-marker.'); // most recent chunk before this one
+  });
 });

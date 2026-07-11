@@ -24,9 +24,11 @@ export async function extractCharactersForBook(
   });
 
   const captured = new Set<string>();
-  let textSoFar = '';
+  const CONTEXT_WINDOW_CHUNKS = 20;
+  const recentChunks: string[] = [];
 
   for (const chunk of sorted) {
+    const textSoFar = recentChunks.join('\n\n');
     const prompt = buildCharacterExtractionPrompt(textSoFar, chunk.text, roster);
     const newCharacters = await createJsonChatCompletion<{ name: string; description: string }[]>(groq, {
       model: 'meta-llama/llama-4-scout-17b-16e-instruct',
@@ -38,7 +40,8 @@ export async function extractCharactersForBook(
       captured.add(c.name);
       await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
     }
-    textSoFar += (textSoFar ? '\n\n' : '') + chunk.text;
+    recentChunks.push(chunk.text);
+    if (recentChunks.length > CONTEXT_WINDOW_CHUNKS) recentChunks.shift();
   }
 }
 
