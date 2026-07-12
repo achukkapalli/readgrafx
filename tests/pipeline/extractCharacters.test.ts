@@ -110,4 +110,24 @@ describe('extractCharactersForBook', () => {
     expect(lastChunkPrompt).toContain('Chunk-5-marker.'); // oldest chunk still inside the window
     expect(lastChunkPrompt).toContain('Chunk-24-marker.'); // most recent chunk before this one
   });
+
+  it('does not insert a character with an empty description, and retries it on a later chunk', async () => {
+    createMock
+      .mockResolvedValueOnce({ choices: [{ message: { content: '["Poole"]' } }] }) // cast pass
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name": "Poole", "description": ""}]' } }] }) // chunk 1: empty description, no real textual basis
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name": "Poole", "description": "The butler whose quiet loyalty to Dr. Jekyll is about to be tested."}]' } }] }); // chunk 2: real description
+
+    const chunks = [
+      { id: 'c1', orderIndex: 0, text: 'Something unrelated happens.' },
+      { id: 'c2', orderIndex: 1, text: 'Poole opens the door.' },
+    ];
+    const inserted: any[] = [];
+    const mockInsertCharacter = vi.fn(async (row) => { inserted.push(row); return { id: `char-${inserted.length}` }; });
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].firstAppearanceChunkId).toBe('c2');
+    expect(inserted[0].description).toBe('The butler whose quiet loyalty to Dr. Jekyll is about to be tested.');
+  });
 });

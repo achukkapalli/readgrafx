@@ -37,6 +37,7 @@ export async function extractCharactersForBook(
     });
     for (const c of newCharacters) {
       if (captured.has(c.name)) continue;
+      if (!c.description || !c.description.trim()) continue;
       captured.add(c.name);
       await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
     }
