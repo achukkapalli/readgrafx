@@ -5,6 +5,11 @@ import { extractCharactersForBook, insertCharacterAndSnapshot } from './extractC
 export async function backfillCharactersForBook(bookId: string) {
   const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 
+  // No atomic swap: a failure anywhere after this delete (Groq rate limits, a
+  // killed process, etc.) leaves the book with zero characters until a
+  // successful rerun completes. This already happened live during this
+  // script's own rollout -- see docs/implementationPlan.md's 2026-07-11
+  // deviation note.
   const { error: deleteErr } = await supabase.from('characters').delete().eq('book_id', bookId);
   if (deleteErr) throw deleteErr;
 
