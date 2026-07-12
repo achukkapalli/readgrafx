@@ -475,6 +475,121 @@ Expected: a non-empty main cast including "Dr. Jekyll", exactly one "Poole" entr
 
 If Chrome DevTools MCP tools are available and a dev server is running, also navigate to `/books/cfa0a136-544f-4089-9fac-54c9d4b3b731/characters` and visually confirm descriptions read as personality-forward hooks, not physical-attribute lists. Jekyll & Hyde is not currently `is_published`, so this may 404/redirect depending on routing — the curl check above is the load-bearing verification; treat the browser check as a bonus, not a blocker.
 
+**Actual:** Task 2b's code (rolling window) was implemented and committed cleanly. The live retry stalled once mid-run (a session interruption, not a code bug) and was resumed; it then completed successfully. Direct Supabase verification: Jekyll & Hyde now has 7 characters, exactly one "Poole" (no duplicate), "Dr. Jekyll" present. **New finding during manual user testing (not part of Task 2b's original scope):** 2 of those 7 characters (Dr. Lanyon, Poole) have an empty-string `description`. Both are attributed to the same chunk (`order_index: 7`), whose actual text ("The will was holograph...") does not mention either name — indicating the LLM occasionally reports a roster name as newly-appearing with no real textual basis and emits an empty description rather than correctly waiting for a later chunk. This is a gap in Task 1's original per-chunk insert logic (nothing rejects an empty description before writing it), not something Task 2b's rolling-window change caused. See Task 2c below.
+
+---
+
+### Task 2c: Reject empty-description entries, then re-run Jekyll & Hyde once more
+
+**Why:** Manual testing found Dr. Lanyon and Poole (Jekyll & Hyde) both stored with an empty-string `description`, both attributed to a chunk that doesn't mention either name. The LLM occasionally returns a roster name as "newly appearing" with no textual basis and an empty description instead of correctly skipping it. Nothing in `extractCharactersForBook` currently rejects this before writing it to the DB. Fix: skip any character entry whose `description` is empty or whitespace-only — critically, do **not** add it to the `captured` `Set` when skipping, so the same roster name can still be correctly matched (with a real description) on a later chunk where it's actually mentioned.
+
+**Files:**
+- Modify: `pipeline/extractCharacters.ts`
+- Test: `tests/pipeline/extractCharacters.test.ts` (append one new test)
+
+**Interfaces:**
+- Consumes: `extractCharactersForBook`'s existing signature (unchanged) from Task 1/2b.
+- Produces: no interface change.
+
+- [ ] **Step 1: Write the failing test**
+
+Append this test to the existing `describe('extractCharactersForBook', ...)` block:
+
+```typescript
+  it('does not insert a character with an empty description, and retries it on a later chunk', async () => {
+    createMock
+      .mockResolvedValueOnce({ choices: [{ message: { content: '["Poole"]' } }] }) // cast pass
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name": "Poole", "description": ""}]' } }] }) // chunk 1: empty description, no real textual basis
+      .mockResolvedValueOnce({ choices: [{ message: { content: '[{"name": "Poole", "description": "The butler whose quiet loyalty to Dr. Jekyll is about to be tested."}]' } }] }); // chunk 2: real description
+
+    const chunks = [
+      { id: 'c1', orderIndex: 0, text: 'Something unrelated happens.' },
+      { id: 'c2', orderIndex: 1, text: 'Poole opens the door.' },
+    ];
+    const inserted: any[] = [];
+    const mockInsertCharacter = vi.fn(async (row) => { inserted.push(row); return { id: `char-${inserted.length}` }; });
+
+    await extractCharactersForBook('book-1', chunks, { insertCharacter: mockInsertCharacter });
+
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].firstAppearanceChunkId).toBe('c2');
+    expect(inserted[0].description).toBe('The butler whose quiet loyalty to Dr. Jekyll is about to be tested.');
+  });
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: FAIL — the current code inserts "Poole" on chunk 1 with the empty description (and marks it captured, so chunk 2's real description is never written), so `inserted[0].firstAppearanceChunkId` would be `'c1'` with an empty description, not `'c2'` with the real one.
+
+- [ ] **Step 3: Add the empty-description guard**
+
+In `pipeline/extractCharacters.ts`, inside the per-chunk loop, change:
+
+```typescript
+    for (const c of newCharacters) {
+      if (captured.has(c.name)) continue;
+      captured.add(c.name);
+      await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
+    }
+```
+
+to:
+
+```typescript
+    for (const c of newCharacters) {
+      if (captured.has(c.name)) continue;
+      if (!c.description || !c.description.trim()) continue;
+      captured.add(c.name);
+      await deps.insertCharacter({ bookId, name: c.name, description: c.description, firstAppearanceChunkId: chunk.id });
+    }
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `npx vitest run tests/pipeline/extractCharacters.test.ts`
+Expected: PASS (5 tests — the 4 from Task 1/2b plus this new one).
+
+- [ ] **Step 5: Typecheck and run the full suite**
+
+Run: `npx tsc --noEmit -p .`
+Expected: no errors.
+
+Run: `npx vitest run`
+Expected: all tests pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add pipeline/extractCharacters.ts tests/pipeline/extractCharacters.test.ts
+git commit -m "fix: skip character entries with an empty description instead of writing them"
+```
+
+- [ ] **Step 7: Re-run the Jekyll & Hyde backfill once more**
+
+```bash
+npx tsx --env-file=.env.local pipeline/backfillCharacters.ts cfa0a136-544f-4089-9fac-54c9d4b3b731
+```
+
+Expected: prints `Backfill complete for book cfa0a136-544f-4089-9fac-54c9d4b3b731` with no error. This is a real, live, already-authorized Groq + Supabase call — run it in the background (not as a blocking foreground call) since a full pass can take several minutes, and poll for completion rather than blocking synchronously.
+
+- [ ] **Step 8: Verify no empty descriptions remain**
+
+```bash
+export $(grep -E "^NEXT_PUBLIC_SUPABASE_URL=|^SUPABASE_SERVICE_ROLE_KEY=" .env.local | xargs -d'\n')
+curl -s "${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/character_snapshots?select=character_id,description&description=eq." \
+  -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"
+```
+
+Expected: `[]` (empty array — no snapshot anywhere in the database has an empty description). Also re-run the Jekyll & Hyde character-list spot check:
+
+```bash
+curl -s "${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/characters?select=name&book_id=eq.cfa0a136-544f-4089-9fac-54c9d4b3b731" \
+  -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"
+```
+
+Expected: exactly one "Poole" entry, "Dr. Jekyll" present, and now "Dr. Lanyon" (and any other previously-empty entry) has a real, non-empty personality-forward description.
+
 ---
 
 ### Task 3: Document the pipeline change in `docs/implementationPlan.md`
