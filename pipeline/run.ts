@@ -3,7 +3,7 @@ import { splitIntoChapters } from './lib/gutenberg';
 import { abridgeChapter } from './abridge';
 import { chunkChapter, insertChunks } from './chunk';
 import { extractCharactersForBook, insertCharacterAndSnapshot } from './extractCharacters';
-import { generatePortraitForSnapshot } from './generatePortraits';
+import { runImageSourcingForBook } from './sourceImages';
 
 type ChunkRecord = { id: string; orderIndex: number; text: string; chapter: number };
 type BookRow = { source_url: string; art_style: string; abridgment_ratio: number };
@@ -70,19 +70,18 @@ export async function prepareTextForBook(bookId: string): Promise<{ book: BookRo
  * The code for that step still exists (selectKeyMoments.ts, extractScene.ts,
  * generateIllustrations.ts, the /api/illustrations route, IllustrationOverlay)
  * but is intentionally not called here. Character portraits stay in scope for
- * MVP and are still generated below.
+ * MVP but are now sourced from the real web (Openverse) rather than
+ * AI-generated -- see
+ * docs/superpowers/specs/2026-07-12-reading-engagement-redesign.md. The
+ * AI-generation path (generatePortraits.ts, lib/imageProvider.ts) is kept but
+ * no longer called here, the same way the deferred scene-illustration code
+ * above is kept but unused.
  */
 export async function runPipelineForBook(bookId: string) {
   const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
-  const { book } = await prepareTextForBook(bookId);
+  await prepareTextForBook(bookId);
 
-  const { data: characters } = await supabase.from('characters').select('id, name').eq('book_id', bookId);
-  const { data: snapshots } = await supabase.from('character_snapshots').select('*').in('character_id', (characters ?? []).map(c => c.id));
-
-  for (const snapshot of snapshots ?? []) {
-    const character = characters!.find(c => c.id === snapshot.character_id)!;
-    await generatePortraitForSnapshot(snapshot.id, character.name, snapshot.description, book.art_style);
-  }
+  await runImageSourcingForBook(bookId);
 
   await supabase.from('books').update({ is_published: true }).eq('id', bookId);
 }
