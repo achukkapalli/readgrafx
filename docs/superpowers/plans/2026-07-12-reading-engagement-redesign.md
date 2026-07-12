@@ -524,7 +524,10 @@ function inferRoleFromTitle(name: string): string {
 
 export function buildCharacterPortraitQuery(name: string, description: string): string {
   const lowerDescription = description.toLowerCase();
-  const foundRole = CHARACTER_ROLE_WORDS.find(role => lowerDescription.includes(role));
+  // Word-boundary match, not plain substring: a substring check would let
+  // "son" false-match inside "Utterson" or "personality" (both appear
+  // constantly in this project's generated descriptions).
+  const foundRole = CHARACTER_ROLE_WORDS.find(role => new RegExp(`\\b${role}\\b`).test(lowerDescription));
   const role = foundRole ?? inferRoleFromTitle(name);
   return `${role} portrait`;
 }
