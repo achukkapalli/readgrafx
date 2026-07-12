@@ -17,19 +17,28 @@ function posterColorForId(id: string): { bg: string; fg: string } {
   return POSTER_PALETTE[hash % POSTER_PALETTE.length];
 }
 
-export function BookCard({ id, title, author }: { id: string; title: string; author: string }) {
+export function BookCard({ id, title, author, coverImageUrl }: { id: string; title: string; author: string; coverImageUrl: string | null }) {
   const { bg, fg } = posterColorForId(id);
   return (
     <Link
       href={`/books/${id}`}
-      className="block rounded-xl p-6 transition-transform hover:-translate-y-1"
-      style={{ backgroundColor: bg, color: fg }}
+      className="relative block overflow-hidden rounded-xl p-6 transition-transform hover:-translate-y-1"
+      style={coverImageUrl ? undefined : { backgroundColor: bg, color: fg }}
     >
-      <Badge variant="secondary" className="mb-4">
-        Abridged Edition
-      </Badge>
-      <div className="font-serif text-2xl font-semibold leading-tight">{title}</div>
-      <div className="mt-2 font-sans text-sm opacity-80">{author}</div>
+      {coverImageUrl && (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={coverImageUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
+          <div className="absolute inset-0 bg-black/45" />
+        </>
+      )}
+      <div className="relative" style={coverImageUrl ? { color: '#FFF7F0' } : undefined}>
+        <Badge variant="secondary" className="mb-4">
+          Abridged Edition
+        </Badge>
+        <div className="font-serif text-2xl font-semibold leading-tight">{title}</div>
+        <div className="mt-2 font-sans text-sm opacity-80">{author}</div>
+      </div>
     </Link>
   );
 }
