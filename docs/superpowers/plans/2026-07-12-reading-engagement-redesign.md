@@ -11,6 +11,7 @@
 ## Global Constraints
 
 - Image selection uses **no LLM** — Openverse's search API only, filtered to `license=cc0,pdm` (public-domain-only, so no attribution is legally required).
+- **Character portrait queries are role/archetype-based, not name-based** (added by Task 3b, after Task 3's literal name-based queries found 0/14 matches live — fictional characters have no name-tagged art to find). Derived deterministically from the character's own already-generated `description` text via a fixed role-word list, with a name-title-prefix fallback — no additional LLM call, reusing data already in the DB. Biased toward sketch/artwork style via Openverse's `category=illustration,digitized_artwork` filter, appropriate since these are fictional characters. Real people (book authors) keep the original unbiased, real-photo-oriented query — unaffected by this.
 - No visible attribution/credit UI — explicitly decided against. `*_credit` columns are still stored, just never rendered.
 - The automated sourcing step **only ever fills a currently-null image field** — it must never overwrite an existing value (that's how a manual replacement, done later via a direct DB update, sticks).
 - The existing AI-portrait-generation code (`pipeline/generatePortraits.ts`, `pipeline/lib/imageProvider.ts`) is **not deleted** — it stays in the repo, unused, the same way the deferred scene-illustration code already is. `pipeline/run.ts` stops calling it.
@@ -419,6 +420,238 @@ curl -s "${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/books?select=title,cover_image_url,
 ```
 
 Expected: all 3 books have non-null `cover_image_url` and `author_image_url` (assuming Openverse found matches — if any is null, that specific book/query just didn't have a match, which is an acceptable outcome the UI must degrade gracefully for, not a bug).
+
+**Actual:** 0/3 covers found, 2/3 author images found, 0/14 character portraits found — all confirmed genuine (verified directly against the live Openverse API with the exact query strings the code generates, not a code bug). One author-image false positive (Jekyll & Hyde's search returned a modern Flickr photographer's photo, not Robert Louis Stevenson) — fixed by a manual override (a real 1893 public-domain portrait, Wikimedia Commons), which sticks permanently per the null-only-fill rule. The 0/14 character-portrait result led directly to Task 3b below: literal name-based search can never work for fictional characters (no image anywhere is tagged with a made-up name), so the query strategy needed to change entirely.
+
+---
+
+### Task 3b: Personality-driven character portraits, biased toward sketches/illustrations over photos
+
+**Why:** Task 3's character-portrait query (`"{book title}" {character name} illustration`) found 0/14 matches live — expected in hindsight, since fictional characters have no real photos or name-tagged art to find. The fix: search using a short **role/archetype phrase derived from the character's own already-written description** (no new LLM call — the description already exists in the DB from the character-extraction pipeline), combined with Openverse's `category` filter biased toward `illustration`/`digitized_artwork` results over photographs — appropriate since these are fictional characters, sketches/artwork represent that better than a literal photo would. Verified live against the real Openverse API: `"{role} portrait"` queries (e.g. `"lawyer portrait"`, `"butler portrait"`, `"gentleman portrait"`) combined with `category=illustration,digitized_artwork` reliably return real, relevant results (6 to 240 matches across several tested role words), where 3+ word queries or literal fictional names return 0.
+
+Real people (e.g. a book's author, already handled separately by the unchanged, unbiased author-image query) still get real photos — this task only changes the *character*-portrait query, which is fictional-character-specific. No current character in the library is a real historical person; if one ever is, the existing manual-override mechanism (never-overwrite-non-null) already covers setting a real photo for that one character directly — no new detection logic is needed for that case.
+
+**Files:**
+- Modify: `pipeline/lib/openverse.ts`
+- Modify: `pipeline/sourceImages.ts`
+- Modify: `tests/pipeline/sourceImages.test.ts`
+- Create: `tests/pipeline/buildCharacterPortraitQuery.test.ts`
+
+**Interfaces:**
+- Modifies: `searchOpenverse(query: string, options?: { category?: string }): Promise<ImageResult | null>` — signature gains an optional second parameter, backward compatible (existing cover/author call sites pass no second argument, unaffected).
+- Produces: `buildCharacterPortraitQuery(name: string, description: string): string` (new, exported from `pipeline/sourceImages.ts`) — pure function, unit tested directly.
+- Modifies: `CharacterImageInput` gains a `description: string` field.
+
+- [ ] **Step 1: Write the failing test for the query-building logic**
+
+```typescript
+// tests/pipeline/buildCharacterPortraitQuery.test.ts
+import { describe, it, expect } from 'vitest';
+import { buildCharacterPortraitQuery } from '../../pipeline/sourceImages';
+
+describe('buildCharacterPortraitQuery', () => {
+  it('extracts a known occupation/role word from the description', () => {
+    expect(buildCharacterPortraitQuery('Mr. Utterson', 'Mr. Utterson is a rugged and serious lawyer with a reserved demeanor.')).toBe('lawyer portrait');
+    expect(buildCharacterPortraitQuery('Poole', "As the butler of Dr. Jekyll's house, Poole seems diligent.")).toBe('butler portrait');
+  });
+
+  it('falls back to a role inferred from the name\'s title when no known word is in the description', () => {
+    expect(buildCharacterPortraitQuery('Dr. Jekyll', 'Appears to have a significant relationship with Mr. Utterson.')).toBe('doctor portrait');
+    expect(buildCharacterPortraitQuery('Mr. Enfield', 'A distant kinsman of Mr. Utterson, sharing long walks together.')).toBe('gentleman portrait');
+    expect(buildCharacterPortraitQuery('Mrs. Reed', 'A stern woman who raised the orphaned child without warmth.')).toBe('lady portrait');
+  });
+
+  it('falls back to a generic "person portrait" when there is no title and no known role word', () => {
+    expect(buildCharacterPortraitQuery('Jennie', "Jennie's personality and role in the story are yet to be revealed.")).toBe('person portrait');
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/pipeline/buildCharacterPortraitQuery.test.ts`
+Expected: FAIL — `buildCharacterPortraitQuery` is not exported from `pipeline/sourceImages.ts` yet.
+
+- [ ] **Step 3: Add the `category` option to `searchOpenverse`**
+
+In `pipeline/lib/openverse.ts`, change the function signature and body to:
+
+```typescript
+export async function searchOpenverse(query: string, options?: { category?: string }): Promise<ImageResult | null> {
+  const params = new URLSearchParams({ q: query, license: 'cc0,pdm', page_size: '1' });
+  if (options?.category) params.set('category', options.category);
+
+  try {
+    const res = await fetch(`${OPENVERSE_SEARCH_URL}?${params.toString()}`);
+    if (!res.ok) return null;
+
+    const data = await res.json();
+    const first = data.results?.[0];
+    if (!first?.url) return null;
+
+    return {
+      url: first.url,
+      credit: first.creator ? `${first.creator} (${first.license})` : String(first.license ?? 'public domain'),
+    };
+  } catch {
+    return null;
+  }
+}
+```
+
+(This is the existing try/catch-wrapped body from the earlier fix, just adding the `category` param — do not remove the try/catch.)
+
+- [ ] **Step 4: Implement `buildCharacterPortraitQuery` and wire it into `sourceImagesForBook`**
+
+In `pipeline/sourceImages.ts`, add near the top of the file (after the imports):
+
+```typescript
+const CHARACTER_ROLE_WORDS = [
+  'lawyer', 'butler', 'clerk', 'gentleman', 'lady', 'doctor', 'physician', 'servant', 'maid',
+  'nurse', 'sister', 'mother', 'father', 'brother', 'daughter', 'son', 'wife', 'husband',
+  'narrator', 'king', 'queen', 'prince', 'princess', 'soldier', 'sailor', 'captain', 'priest',
+  'teacher', 'professor', 'student', 'merchant', 'banker', 'judge', 'detective', 'inspector',
+  'artist', 'writer', 'poet', 'knight', 'lord', 'count', 'countess', 'duke', 'duchess',
+  'governess', 'housekeeper', 'cook', 'footman', 'coachman',
+];
+
+function inferRoleFromTitle(name: string): string {
+  if (/^Dr\.?\s/.test(name)) return 'doctor';
+  if (/^(Mrs|Miss|Ms)\.?\s/.test(name)) return 'lady';
+  if (/^Mr\.?\s/.test(name)) return 'gentleman';
+  return 'person';
+}
+
+export function buildCharacterPortraitQuery(name: string, description: string): string {
+  const lowerDescription = description.toLowerCase();
+  const foundRole = CHARACTER_ROLE_WORDS.find(role => lowerDescription.includes(role));
+  const role = foundRole ?? inferRoleFromTitle(name);
+  return `${role} portrait`;
+}
+```
+
+Then update `CharacterImageInput` and the character-portrait loop inside `sourceImagesForBook`:
+
+```typescript
+export type CharacterImageInput = { id: string; name: string; description: string; portraitUrl: string | null };
+```
+
+```typescript
+  for (const character of characters) {
+    if (character.portraitUrl) continue;
+    const query = buildCharacterPortraitQuery(character.name, character.description);
+    const result = await deps.searchImage(query, { category: 'illustration,digitized_artwork' });
+    if (result) await deps.updateCharacterPortrait(character.id, { portraitUrl: result.url, portraitCredit: result.credit });
+  }
+```
+
+`deps.searchImage`'s type in `SourceImagesDeps` also needs updating to accept the new optional second parameter:
+
+```typescript
+export type SourceImagesDeps = {
+  searchImage: (query: string, options?: { category?: string }) => Promise<{ url: string; credit: string } | null>;
+  updateBookImages: (bookId: string, patch: { coverImageUrl?: string; coverImageCredit?: string; authorImageUrl?: string; authorImageCredit?: string }) => Promise<void>;
+  updateCharacterPortrait: (characterId: string, patch: { portraitUrl: string; portraitCredit: string }) => Promise<void>;
+};
+```
+
+- [ ] **Step 5: Update `runImageSourcingForBook` to fetch each character's description**
+
+In `pipeline/sourceImages.ts`, `runImageSourcingForBook`'s per-character snapshot query currently selects only `portrait_url`. Change it to also select `description`, and pass it through:
+
+```typescript
+  const characterInputs: CharacterImageInput[] = [];
+  for (const c of characterRows ?? []) {
+    const { data: snapshot } = await supabase
+      .from('character_snapshots')
+      .select('portrait_url, description')
+      .eq('character_id', c.id)
+      .limit(1)
+      .maybeSingle();
+    characterInputs.push({ id: c.id, name: c.name, description: snapshot?.description ?? '', portraitUrl: snapshot?.portrait_url ?? null });
+  }
+```
+
+- [ ] **Step 6: Update `sourceImagesForBook`'s existing tests for the new `description` field and query format**
+
+In `tests/pipeline/sourceImages.test.ts`, update the two tests that construct `CharacterImageInput` fixtures to include a `description` field, and update their assertions to expect the new role-based query instead of the old name-based one:
+
+```typescript
+  it('sources a portrait only for characters whose portraitUrl is null, skipping the rest', async () => {
+    const searchImage = vi.fn(async () => ({ url: 'https://example.com/portrait.jpg', credit: 'Some Creator (cc0)' }));
+    const updateBookImages = vi.fn(async () => {});
+    const updateCharacterPortrait = vi.fn(async () => {});
+
+    const book = { id: 'book-1', title: 'Jekyll and Hyde', author: 'R. L. Stevenson', coverImageUrl: 'set', authorImageUrl: 'set' };
+    const characters = [
+      { id: 'char-1', name: 'Mr. Utterson', description: 'A rugged and serious lawyer with a reserved demeanor.', portraitUrl: null },
+      { id: 'char-2', name: 'Dr. Jekyll', description: 'A complex man of significant means.', portraitUrl: 'https://existing.com/jekyll.jpg' },
+    ];
+
+    await sourceImagesForBook(book, characters, { searchImage, updateBookImages, updateCharacterPortrait });
+
+    expect(searchImage).toHaveBeenCalledTimes(1);
+    expect(searchImage).toHaveBeenCalledWith('lawyer portrait', { category: 'illustration,digitized_artwork' });
+    expect(updateCharacterPortrait).toHaveBeenCalledWith('char-1', { portraitUrl: 'https://example.com/portrait.jpg', portraitCredit: 'Some Creator (cc0)' });
+    expect(updateCharacterPortrait).not.toHaveBeenCalledWith('char-2', expect.anything());
+  });
+
+  it('does not call updateBookImages/updateCharacterPortrait when the search returns null', async () => {
+    const searchImage = vi.fn(async () => null);
+    const updateBookImages = vi.fn(async () => {});
+    const updateCharacterPortrait = vi.fn(async () => {});
+
+    const book = { id: 'book-1', title: 'T', author: 'A', coverImageUrl: null, authorImageUrl: null };
+    const characters = [{ id: 'char-1', name: 'Someone', description: 'A mysterious figure.', portraitUrl: null }];
+
+    await sourceImagesForBook(book, characters, { searchImage, updateBookImages, updateCharacterPortrait });
+
+    expect(updateBookImages).not.toHaveBeenCalled();
+    expect(updateCharacterPortrait).not.toHaveBeenCalled();
+  });
+```
+
+The other two tests (cover/author sourcing, never-overwrite) pass `characters: []` and are unaffected by this change — leave them as-is.
+
+- [ ] **Step 7: Run all tests to verify they pass**
+
+Run: `npx vitest run tests/pipeline/buildCharacterPortraitQuery.test.ts tests/pipeline/sourceImages.test.ts tests/pipeline/openverse.test.ts`
+Expected: PASS (all tests across all three files).
+
+- [ ] **Step 8: Typecheck and run the full suite**
+
+Run: `npx tsc --noEmit -p .`
+Expected: no errors.
+
+Run: `npx vitest run`
+Expected: all tests pass.
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add pipeline/lib/openverse.ts pipeline/sourceImages.ts tests/pipeline/sourceImages.test.ts tests/pipeline/buildCharacterPortraitQuery.test.ts
+git commit -m "feat: source character portraits by role/archetype with sketch/illustration bias"
+```
+
+- [ ] **Step 10: Re-run image sourcing live for the 3 books**
+
+```bash
+npx tsx --env-file=.env.local pipeline/sourceImages.ts c5177699-a178-4165-b158-6ae80e100781
+npx tsx --env-file=.env.local pipeline/sourceImages.ts 518265b9-326c-44a6-b287-8aa4e8c46d7d
+npx tsx --env-file=.env.local pipeline/sourceImages.ts cfa0a136-544f-4089-9fac-54c9d4b3b731
+```
+
+Since book/author fields are already non-null for 2 of these books, this run will only attempt to fill still-null fields — for Metamorphosis, it will also retry the cover/author search (still likely to find nothing new, that's fine), and for all 3 books it will attempt every character portrait (all still null from Task 3's run).
+
+- [ ] **Step 11: Verify the live data**
+
+```bash
+export $(grep -E "^NEXT_PUBLIC_SUPABASE_URL=|^SUPABASE_SERVICE_ROLE_KEY=" .env.local | xargs -d'\n')
+curl -s "${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/characters?select=name,character_snapshots(portrait_url,portrait_credit)" \
+  -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"
+```
+
+Expected: a meaningfully higher hit rate than 0/14 (exact count depends on live Openverse results at run time, not guaranteed 14/14) — spot-check a few `portrait_url` values by opening them in a browser to confirm they look like plausible sketch/illustration-style artwork for that character's apparent role (e.g. Poole's should look like some kind of butler/servant-styled image, not obviously unrelated).
 
 ---
 
