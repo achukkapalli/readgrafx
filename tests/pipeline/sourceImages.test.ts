@@ -38,14 +38,14 @@ describe('sourceImagesForBook', () => {
 
     const book = { id: 'book-1', title: 'Jekyll and Hyde', author: 'R. L. Stevenson', coverImageUrl: 'set', authorImageUrl: 'set' };
     const characters = [
-      { id: 'char-1', name: 'Mr. Utterson', portraitUrl: null },
-      { id: 'char-2', name: 'Dr. Jekyll', portraitUrl: 'https://existing.com/jekyll.jpg' },
+      { id: 'char-1', name: 'Mr. Utterson', description: 'A rugged and serious lawyer with a reserved demeanor.', portraitUrl: null },
+      { id: 'char-2', name: 'Dr. Jekyll', description: 'A complex man of significant means.', portraitUrl: 'https://existing.com/jekyll.jpg' },
     ];
 
     await sourceImagesForBook(book, characters, { searchImage, updateBookImages, updateCharacterPortrait });
 
     expect(searchImage).toHaveBeenCalledTimes(1);
-    expect(searchImage).toHaveBeenCalledWith('"Jekyll and Hyde" Mr. Utterson illustration');
+    expect(searchImage).toHaveBeenCalledWith('lawyer portrait', { category: 'illustration,digitized_artwork' });
     expect(updateCharacterPortrait).toHaveBeenCalledWith('char-1', { portraitUrl: 'https://example.com/portrait.jpg', portraitCredit: 'Some Creator (cc0)' });
     expect(updateCharacterPortrait).not.toHaveBeenCalledWith('char-2', expect.anything());
   });
@@ -56,7 +56,7 @@ describe('sourceImagesForBook', () => {
     const updateCharacterPortrait = vi.fn(async () => {});
 
     const book = { id: 'book-1', title: 'T', author: 'A', coverImageUrl: null, authorImageUrl: null };
-    const characters = [{ id: 'char-1', name: 'Someone', portraitUrl: null }];
+    const characters = [{ id: 'char-1', name: 'Someone', description: 'A mysterious figure.', portraitUrl: null }];
 
     await sourceImagesForBook(book, characters, { searchImage, updateBookImages, updateCharacterPortrait });
 

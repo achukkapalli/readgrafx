@@ -3,9 +3,11 @@ export type ImageResult = { url: string; credit: string };
 
 const OPENVERSE_SEARCH_URL = 'https://api.openverse.org/v1/images/';
 
-export async function searchOpenverse(query: string): Promise<ImageResult | null> {
+export async function searchOpenverse(query: string, options?: { category?: string }): Promise<ImageResult | null> {
+  const params = new URLSearchParams({ q: query, license: 'cc0,pdm', page_size: '1' });
+  if (options?.category) params.set('category', options.category);
+
   try {
-    const params = new URLSearchParams({ q: query, license: 'cc0,pdm', page_size: '1' });
     const res = await fetch(`${OPENVERSE_SEARCH_URL}?${params.toString()}`);
     if (!res.ok) return null;
 

@@ -3,13 +3,39 @@ import { createClient } from '@supabase/supabase-js';
 import { searchOpenverse } from './lib/openverse';
 
 export type BookImageInput = { id: string; title: string; author: string; coverImageUrl: string | null; authorImageUrl: string | null };
-export type CharacterImageInput = { id: string; name: string; portraitUrl: string | null };
+export type CharacterImageInput = { id: string; name: string; description: string; portraitUrl: string | null };
 
 export type SourceImagesDeps = {
-  searchImage: (query: string) => Promise<{ url: string; credit: string } | null>;
+  searchImage: (query: string, options?: { category?: string }) => Promise<{ url: string; credit: string } | null>;
   updateBookImages: (bookId: string, patch: { coverImageUrl?: string; coverImageCredit?: string; authorImageUrl?: string; authorImageCredit?: string }) => Promise<void>;
   updateCharacterPortrait: (characterId: string, patch: { portraitUrl: string; portraitCredit: string }) => Promise<void>;
 };
+
+const CHARACTER_ROLE_WORDS = [
+  'lawyer', 'butler', 'clerk', 'gentleman', 'lady', 'doctor', 'physician', 'servant', 'maid',
+  'nurse', 'sister', 'mother', 'father', 'brother', 'daughter', 'son', 'wife', 'husband',
+  'narrator', 'king', 'queen', 'prince', 'princess', 'soldier', 'sailor', 'captain', 'priest',
+  'teacher', 'professor', 'student', 'merchant', 'banker', 'judge', 'detective', 'inspector',
+  'artist', 'writer', 'poet', 'knight', 'lord', 'count', 'countess', 'duke', 'duchess',
+  'governess', 'housekeeper', 'cook', 'footman', 'coachman',
+];
+
+function inferRoleFromTitle(name: string): string {
+  if (/^Dr\.?\s/.test(name)) return 'doctor';
+  if (/^(Mrs|Miss|Ms)\.?\s/.test(name)) return 'lady';
+  if (/^Mr\.?\s/.test(name)) return 'gentleman';
+  return 'person';
+}
+
+export function buildCharacterPortraitQuery(name: string, description: string): string {
+  const lowerDescription = description.toLowerCase();
+  // Word-boundary match, not plain substring: a substring check would let
+  // "son" false-match inside "Utterson" or "personality" (both appear
+  // constantly in this project's generated descriptions).
+  const foundRole = CHARACTER_ROLE_WORDS.find(role => new RegExp(`\\b${role}\\b`).test(lowerDescription));
+  const role = foundRole ?? inferRoleFromTitle(name);
+  return `${role} portrait`;
+}
 
 export async function sourceImagesForBook(book: BookImageInput, characters: CharacterImageInput[], deps: SourceImagesDeps): Promise<void> {
   if (!book.coverImageUrl) {
@@ -24,7 +50,8 @@ export async function sourceImagesForBook(book: BookImageInput, characters: Char
 
   for (const character of characters) {
     if (character.portraitUrl) continue;
-    const result = await deps.searchImage(`"${book.title}" ${character.name} illustration`);
+    const query = buildCharacterPortraitQuery(character.name, character.description);
+    const result = await deps.searchImage(query, { category: 'illustration,digitized_artwork' });
     if (result) await deps.updateCharacterPortrait(character.id, { portraitUrl: result.url, portraitCredit: result.credit });
   }
 }
@@ -50,11 +77,11 @@ export async function runImageSourcingForBook(bookId: string): Promise<void> {
   for (const c of characterRows ?? []) {
     const { data: snapshot } = await supabase
       .from('character_snapshots')
-      .select('portrait_url')
+      .select('portrait_url, description')
       .eq('character_id', c.id)
       .limit(1)
       .maybeSingle();
-    characterInputs.push({ id: c.id, name: c.name, portraitUrl: snapshot?.portrait_url ?? null });
+    characterInputs.push({ id: c.id, name: c.name, description: snapshot?.description ?? '', portraitUrl: snapshot?.portrait_url ?? null });
   }
 
   await sourceImagesForBook(
