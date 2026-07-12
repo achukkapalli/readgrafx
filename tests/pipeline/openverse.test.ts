@@ -31,4 +31,10 @@ describe('searchOpenverse', () => {
     const result = await searchOpenverse('any query');
     expect(result).toBeNull();
   });
+
+  it('returns null when fetch throws a network error', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new Error('network error')) as any;
+    const result = await searchOpenverse('any query');
+    expect(result).toBeNull();
+  });
 });
