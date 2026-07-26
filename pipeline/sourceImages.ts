@@ -2,14 +2,50 @@
 import { createClient } from '@supabase/supabase-js';
 import { searchOpenverse } from './lib/openverse';
 
-export type BookImageInput = { id: string; title: string; author: string; coverImageUrl: string | null; authorImageUrl: string | null };
+export type BookImageInput = { id: string; title: string; author: string; sourceUrl: string; coverImageUrl: string | null; authorImageUrl: string | null };
 export type CharacterImageInput = { id: string; name: string; description: string; portraitUrl: string | null };
 
 export type SourceImagesDeps = {
-  searchImage: (query: string, options?: { category?: string }) => Promise<{ url: string; credit: string } | null>;
+  searchImage: (
+    query: string,
+    options?: { category?: string; excludeUrls?: Set<string>; strictCharacterFilter?: boolean }
+  ) => Promise<{ url: string; credit: string } | null>;
+  // Character portraits use a dedicated search path (Openverse, restricted to
+  // digitized_artwork + the shared title-based filters -- see
+  // pipeline/lib/imageContentFilters.ts). No vision-model verification: Groq
+  // (the only provider already wired into this pipeline without a billing
+  // wall) currently has no vision-capable model available, and adding a paid
+  // provider for this was explicitly ruled out.
+  searchCharacterImage: (
+    query: string,
+    options?: { excludeUrls?: Set<string>; strictCharacterFilter?: boolean }
+  ) => Promise<{ url: string; credit: string } | null>;
+  fetchGutenbergCover: (sourceUrl: string) => Promise<{ url: string; credit: string } | null>;
   updateBookImages: (bookId: string, patch: { coverImageUrl?: string; coverImageCredit?: string; authorImageUrl?: string; authorImageCredit?: string }) => Promise<void>;
   updateCharacterPortrait: (characterId: string, patch: { portraitUrl: string; portraitCredit: string }) => Promise<void>;
 };
+
+// Openverse is a general PD/CC media library, not a book-cover database: a
+// title+author+"book cover" query returns 0 results for real classic titles
+// (confirmed live), and looser queries return irrelevant matches (e.g. an
+// unrelated painting for "Metamorphosis"). Gutenberg hosts a reliable,
+// correctly-matched cover thumbnail for every ebook it serves, so we prefer
+// that and only fall back to Openverse if a title wasn't sourced from Gutenberg
+// or somehow has no cover asset there.
+export async function resolveGutenbergCoverUrl(sourceUrl: string): Promise<{ url: string; credit: string } | null> {
+  const match = sourceUrl.match(/\/epub\/(\d+)\//);
+  if (!match) return null;
+
+  const gutenbergId = match[1];
+  const url = `https://www.gutenberg.org/cache/epub/${gutenbergId}/pg${gutenbergId}.cover.medium.jpg`;
+  try {
+    const res = await fetch(url, { method: 'HEAD' });
+    if (!res.ok) return null;
+    return { url, credit: 'Project Gutenberg' };
+  } catch {
+    return null;
+  }
+}
 
 const CHARACTER_ROLE_WORDS = [
   'lawyer', 'butler', 'clerk', 'gentleman', 'lady', 'doctor', 'physician', 'servant', 'maid',
@@ -39,7 +75,7 @@ export function buildCharacterPortraitQuery(name: string, description: string): 
 
 export async function sourceImagesForBook(book: BookImageInput, characters: CharacterImageInput[], deps: SourceImagesDeps): Promise<void> {
   if (!book.coverImageUrl) {
-    const result = await deps.searchImage(`"${book.title}" ${book.author} book cover`);
+    const result = (await deps.fetchGutenbergCover(book.sourceUrl)) ?? (await deps.searchImage(`"${book.title}" ${book.author} book cover`));
     if (result) await deps.updateBookImages(book.id, { coverImageUrl: result.url, coverImageCredit: result.credit });
   }
 
@@ -48,11 +84,23 @@ export async function sourceImagesForBook(book: BookImageInput, characters: Char
     if (result) await deps.updateBookImages(book.id, { authorImageUrl: result.url, authorImageCredit: result.credit });
   }
 
+  // Seeded with every portrait already assigned in this book (not just ones we
+  // assign below) so a freshly-sourced portrait can never collide with an
+  // existing one, and updated as we go so two characters in the same run never
+  // land on the same image either.
+  const usedPortraitUrls = new Set(characters.map(c => c.portraitUrl).filter((url): url is string => Boolean(url)));
+
   for (const character of characters) {
     if (character.portraitUrl) continue;
     const query = buildCharacterPortraitQuery(character.name, character.description);
-    const result = await deps.searchImage(query, { category: 'illustration,digitized_artwork' });
-    if (result) await deps.updateCharacterPortrait(character.id, { portraitUrl: result.url, portraitCredit: result.credit });
+    const result = await deps.searchCharacterImage(query, {
+      excludeUrls: new Set(usedPortraitUrls),
+      strictCharacterFilter: true,
+    });
+    if (result) {
+      usedPortraitUrls.add(result.url);
+      await deps.updateCharacterPortrait(character.id, { portraitUrl: result.url, portraitCredit: result.credit });
+    }
   }
 }
 
@@ -61,7 +109,7 @@ export async function runImageSourcingForBook(bookId: string): Promise<void> {
 
   const { data: book, error: bookErr } = await supabase
     .from('books')
-    .select('id, title, author, cover_image_url, author_image_url')
+    .select('id, title, author, source_url, cover_image_url, author_image_url')
     .eq('id', bookId)
     .single();
   if (bookErr) throw bookErr;
@@ -85,10 +133,12 @@ export async function runImageSourcingForBook(bookId: string): Promise<void> {
   }
 
   await sourceImagesForBook(
-    { id: book.id, title: book.title, author: book.author, coverImageUrl: book.cover_image_url, authorImageUrl: book.author_image_url },
+    { id: book.id, title: book.title, author: book.author, sourceUrl: book.source_url, coverImageUrl: book.cover_image_url, authorImageUrl: book.author_image_url },
     characterInputs,
     {
       searchImage: searchOpenverse,
+      searchCharacterImage: (query, options) => searchOpenverse(query, { ...options, category: 'digitized_artwork' }),
+      fetchGutenbergCover: resolveGutenbergCoverUrl,
       updateBookImages: async (id, patch) => {
         const row: Record<string, string> = {};
         if (patch.coverImageUrl) row.cover_image_url = patch.coverImageUrl;

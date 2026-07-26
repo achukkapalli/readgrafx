@@ -11,48 +11,42 @@ function makeQueryChain(result: unknown) {
   return chain;
 }
 
+function makeSupabase(byTable: Record<string, unknown>, user: { id: string } | null) {
+  return {
+    auth: { getUser: vi.fn().mockResolvedValue({ data: { user } }) },
+    from: vi.fn((table: string) => ({
+      select: () => makeQueryChain(byTable[table] ?? null),
+    })),
+  } as any;
+}
+
 describe('resolveReadChunkId', () => {
-  it('returns isResume: true when an authenticated user has existing reading_progress', async () => {
-    const supabase = {
-      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'user-1' } } }) },
-      from: vi.fn((table: string) => ({
-        select: () => makeQueryChain(table === 'reading_progress' ? { last_chunk_id: 'chunk-resume' } : null),
-      })),
-    } as any;
+  it('returns isResume: true with the chapter of the resumed chunk when an authenticated user has existing reading_progress', async () => {
+    const supabase = makeSupabase(
+      { reading_progress: { last_chunk_id: 'chunk-resume' }, chunks: { chapter: 3 } },
+      { id: 'user-1' }
+    );
 
     const result = await resolveReadChunkId(supabase, 'book-1');
-    expect(result).toEqual({ chunkId: 'chunk-resume', isResume: true });
+    expect(result).toEqual({ chunkId: 'chunk-resume', chapter: 3, isResume: true });
   });
 
-  it('returns isResume: false and the first chunk when there is no progress row', async () => {
-    const supabase = {
-      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'user-1' } } }) },
-      from: vi.fn((table: string) => ({
-        select: () => makeQueryChain(table === 'chunks' ? { id: 'chunk-first' } : null),
-      })),
-    } as any;
+  it('returns isResume: false and the first chunk with its chapter when there is no progress row', async () => {
+    const supabase = makeSupabase({ chunks: { id: 'chunk-first', chapter: 1 } }, { id: 'user-1' });
 
     const result = await resolveReadChunkId(supabase, 'book-1');
-    expect(result).toEqual({ chunkId: 'chunk-first', isResume: false });
+    expect(result).toEqual({ chunkId: 'chunk-first', chapter: 1, isResume: false });
   });
 
   it('returns isResume: false and the first chunk for an unauthenticated visitor', async () => {
-    const supabase = {
-      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: null } }) },
-      from: vi.fn((table: string) => ({
-        select: () => makeQueryChain(table === 'chunks' ? { id: 'chunk-first' } : null),
-      })),
-    } as any;
+    const supabase = makeSupabase({ chunks: { id: 'chunk-first', chapter: 1 } }, null);
 
     const result = await resolveReadChunkId(supabase, 'book-1');
-    expect(result).toEqual({ chunkId: 'chunk-first', isResume: false });
+    expect(result).toEqual({ chunkId: 'chunk-first', chapter: 1, isResume: false });
   });
 
   it('returns null when the book has no chunks at all', async () => {
-    const supabase = {
-      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: null } }) },
-      from: vi.fn(() => ({ select: () => makeQueryChain(null) })),
-    } as any;
+    const supabase = makeSupabase({}, null);
 
     const result = await resolveReadChunkId(supabase, 'book-1');
     expect(result).toBeNull();

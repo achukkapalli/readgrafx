@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Source_Serif_4, Space_Grotesk } from 'next/font/google';
+import { Source_Serif_4, Playfair_Display, Inter } from 'next/font/google';
 import { ThemeProvider } from '@/components/theme-provider';
 import './globals.css';
 
@@ -8,8 +8,13 @@ const sourceSerif = Source_Serif_4({
   subsets: ['latin'],
 });
 
-const spaceGrotesk = Space_Grotesk({
-  variable: '--font-space-grotesk',
+const playfairDisplay = Playfair_Display({
+  variable: '--font-playfair-display',
+  subsets: ['latin'],
+});
+
+const inter = Inter({
+  variable: '--font-inter',
   subsets: ['latin'],
 });
 
@@ -27,7 +32,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${sourceSerif.variable} ${spaceGrotesk.variable} h-full antialiased`}
+      className={`${sourceSerif.variable} ${playfairDisplay.variable} ${inter.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>

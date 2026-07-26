@@ -16,24 +16,27 @@ export default async function BookLayout({
 
   return (
     <div>
-      <nav className="mx-auto flex max-w-2xl items-center justify-between px-6 py-3">
-        <Link href={`/books/${bookId}`} className="font-sans text-sm text-muted-foreground hover:text-primary">
+      <nav className="mx-auto flex max-w-[1200px] items-center justify-between px-5 py-6 md:px-16">
+        <Link
+          href={`/books/${bookId}`}
+          className="font-sans text-xs font-semibold tracking-widest text-muted-foreground uppercase hover:text-primary"
+        >
           ← {book?.title ?? 'Overview'}
         </Link>
-        <div className="inline-flex gap-1 rounded-full bg-muted p-1">
+        <div className="flex items-center gap-8">
           {readTarget ? (
             <Link
-              href={`/books/${bookId}/read/${readTarget.chunkId}`}
-              className="rounded-full px-4 py-1.5 font-sans text-sm hover:bg-card"
+              href={`/books/${bookId}/read/${readTarget.chapter}`}
+              className="font-sans text-xs font-semibold tracking-widest text-foreground uppercase hover:text-secondary"
             >
               Read
             </Link>
           ) : (
-            <span className="rounded-full px-4 py-1.5 font-sans text-sm text-muted-foreground">Read</span>
+            <span className="font-sans text-xs font-semibold tracking-widest text-muted-foreground uppercase">Read</span>
           )}
           <Link
             href={`/books/${bookId}/characters`}
-            className="rounded-full px-4 py-1.5 font-sans text-sm hover:bg-card"
+            className="font-sans text-xs font-semibold tracking-widest text-foreground uppercase hover:text-secondary"
           >
             Characters
           </Link>

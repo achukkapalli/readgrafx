@@ -4,47 +4,49 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --radius: 0.75rem;
+  /* "readgrafx" (light) design tokens -- Editorial Minimalism, "Digital Ink on Physical Paper" */
+  --radius: 0.25rem;
 
-  --background: #F7F1E6;
-  --foreground: #241F17;
-  --card: #FFFBF3;
-  --card-foreground: #241F17;
-  --popover: #FFFBF3;
-  --popover-foreground: #241F17;
-  --primary: #E1522A;
-  --primary-foreground: #FFF7F0;
-  --secondary: #C99A2E;
-  --secondary-foreground: #241F17;
-  --muted: #EDE4D3;
-  --muted-foreground: #6B6152;
-  --accent: #E9D9AE;
-  --accent-foreground: #241F17;
-  --destructive: #B33A3A;
-  --border: #DDD0B8;
-  --input: #DDD0B8;
-  --ring: #E1522A;
+  --background: #FBF9F4;
+  --foreground: #1B1C19;
+  --card: #F5F3EE;
+  --card-foreground: #1B1C19;
+  --popover: #FFFFFF;
+  --popover-foreground: #1B1C19;
+  --primary: #000000;
+  --primary-foreground: #FFFFFF;
+  --secondary: #9B4145;
+  --secondary-foreground: #FFFFFF;
+  --muted: #F0EEE9;
+  --muted-foreground: #444748;
+  --accent: #EAE8E3;
+  --accent-foreground: #1B1C19;
+  --destructive: #BA1A1A;
+  --border: #C4C7C7;
+  --input: #C4C7C7;
+  --ring: #000000;
 }
 
 .dark {
-  --background: #14131F;
-  --foreground: #F2ECE0;
-  --card: #1D1B2B;
-  --card-foreground: #F2ECE0;
-  --popover: #1D1B2B;
-  --popover-foreground: #F2ECE0;
-  --primary: #F16B45;
-  --primary-foreground: #14131F;
-  --secondary: #E0B255;
-  --secondary-foreground: #14131F;
-  --muted: #26243A;
-  --muted-foreground: #A39FBD;
-  --accent: #3A3752;
-  --accent-foreground: #F2ECE0;
-  --destructive: #E05C5C;
-  --border: #322F47;
-  --input: #322F47;
-  --ring: #F16B45;
+  /* "nocturnal_editorial" (dark) design tokens -- Atmospheric Minimalism, "Deep Ink" */
+  --background: #131313;
+  --foreground: #E5E2E1;
+  --card: #1C1B1B;
+  --card-foreground: #E5E2E1;
+  --popover: #0E0E0E;
+  --popover-foreground: #E5E2E1;
+  --primary: #FFFFFF;
+  --primary-foreground: #31302D;
+  --secondary: #D3C4B4;
+  --secondary-foreground: #382F24;
+  --muted: #201F1F;
+  --muted-foreground: #C8C7BE;
+  --accent: #2A2A2A;
+  --accent-foreground: #E5E2E1;
+  --destructive: #FFB4AB;
+  --border: #474741;
+  --input: #474741;
+  --ring: #FFFFFF;
 }
 
 @theme inline {
@@ -72,11 +74,22 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
 
-  --font-sans: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --font-serif: "Source Serif 4", Georgia, serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-playfair-display), Georgia, serif;
 }
 
 body {
   background: var(--color-background);
   color: var(--color-foreground);
+}
+
+/* Long-form reading body: Playfair Display in light mode (per readgrafx tokens),
+   Source Serif 4 in dark mode to avoid halation of light text on a near-black
+   background (per nocturnal_editorial's body-lg/body-md tokens). */
+.reading-body {
+  font-family: var(--font-playfair-display), Georgia, serif;
+}
+
+.dark .reading-body {
+  font-family: var(--font-source-serif), Georgia, serif;
 }

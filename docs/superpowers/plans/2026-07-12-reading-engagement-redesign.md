@@ -966,6 +966,14 @@ git commit -m "feat: add subtle atmosphere background derived from book cover ar
 
 ---
 
+### Deviation note (added before Task 6 was implemented)
+
+Between Task 4 and Task 6, the reading view was rearchitected from per-chunk pagination (`read/[chunkId]/page.tsx`, one chunk per page) to per-chapter continuous scroll (`read/[chapter]/page.tsx`, all of a chapter's chunks on one page, with a new `components/reader/ScrollProgressBar.tsx`). `read/[chunkId]/page.tsx` no longer exists. `lib/resolveReadChunk.ts`'s `ReadTarget` now also returns `chapter: number` alongside `chunkId`.
+
+Also confirmed before starting Task 6: `POST /api/progress` and the `reading_progress` table already exist (built in Phase 7.3) but are dead code — they require `auth.uid()`, and there is no auth UI anywhere in the app, so that route 401s for every real visitor today. Tasks 6-8 deliberately do **not** touch that path; per the "Deferred" section below, real cross-device/account-based progress via that table is out of scope until auth is built. `localStorage` is the right-sized mechanism for what "Continue Reading" needs right now.
+
+Task 7 below is written against `read/[chapter]/page.tsx`, not the original chunk-paginated page, and progress is recorded at chapter granularity: mounting a chapter page records that chapter's *last* chunk as the reading position, not each individual chunk within it.
+
 ### Task 6: Client-side reading-progress storage
 
 **Files:**
@@ -973,7 +981,7 @@ git commit -m "feat: add subtle atmosphere background derived from book cover ar
 - Test: `tests/lib/readingProgress.test.ts`
 
 **Interfaces:**
-- Produces: `getProgress(bookId): ReadingProgress | null`, `setProgress(bookId, {lastChunkId, orderIndex, totalChunks}): void`, `markCompleted(bookId): void`, and the `ReadingProgress` type (`{ lastChunkId: string; orderIndex: number; totalChunks: number; completedAt: string | null }`) — consumed by Task 7 and Task 8.
+- Produces: `getProgress(bookId): ReadingProgress | null`, `setProgress(bookId, {lastChunkId, chapter, orderIndex, totalChunks}): void`, `markCompleted(bookId): void`, and the `ReadingProgress` type (`{ lastChunkId: string; chapter: number; orderIndex: number; totalChunks: number; completedAt: string | null }`) — consumed by Task 7 and Task 8. `chapter` is the resume target for `ContinueReadingButton`, since the reading route is `/read/[chapter]`, not `/read/[chunkId]`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1001,21 +1009,21 @@ describe('readingProgress', () => {
   });
 
   it('stores and retrieves progress with completedAt initially null', () => {
-    setProgress('book-1', { lastChunkId: 'c5', orderIndex: 4, totalChunks: 10 });
-    expect(getProgress('book-1')).toEqual({ lastChunkId: 'c5', orderIndex: 4, totalChunks: 10, completedAt: null });
+    setProgress('book-1', { lastChunkId: 'c5', chapter: 2, orderIndex: 4, totalChunks: 10 });
+    expect(getProgress('book-1')).toEqual({ lastChunkId: 'c5', chapter: 2, orderIndex: 4, totalChunks: 10, completedAt: null });
   });
 
   it('keeps books separate by id', () => {
-    setProgress('book-1', { lastChunkId: 'c5', orderIndex: 4, totalChunks: 10 });
-    setProgress('book-2', { lastChunkId: 'x1', orderIndex: 0, totalChunks: 3 });
+    setProgress('book-1', { lastChunkId: 'c5', chapter: 2, orderIndex: 4, totalChunks: 10 });
+    setProgress('book-2', { lastChunkId: 'x1', chapter: 1, orderIndex: 0, totalChunks: 3 });
     expect(getProgress('book-1')?.lastChunkId).toBe('c5');
     expect(getProgress('book-2')?.lastChunkId).toBe('x1');
   });
 
   it('updating progress again after completion preserves the existing completedAt', () => {
-    setProgress('book-1', { lastChunkId: 'c5', orderIndex: 4, totalChunks: 10 });
+    setProgress('book-1', { lastChunkId: 'c5', chapter: 2, orderIndex: 4, totalChunks: 10 });
     markCompleted('book-1');
-    setProgress('book-1', { lastChunkId: 'c6', orderIndex: 5, totalChunks: 10 });
+    setProgress('book-1', { lastChunkId: 'c6', chapter: 2, orderIndex: 5, totalChunks: 10 });
     const progress = getProgress('book-1');
     expect(progress?.completedAt).not.toBeNull();
     expect(progress?.lastChunkId).toBe('c6');
@@ -1039,6 +1047,7 @@ Expected: FAIL — `lib/readingProgress.ts` does not exist yet.
 // lib/readingProgress.ts
 export type ReadingProgress = {
   lastChunkId: string;
+  chapter: number;
   orderIndex: number;
   totalChunks: number;
   completedAt: string | null;
@@ -1058,7 +1067,7 @@ export function getProgress(bookId: string): ReadingProgress | null {
   }
 }
 
-export function setProgress(bookId: string, progress: { lastChunkId: string; orderIndex: number; totalChunks: number }): void {
+export function setProgress(bookId: string, progress: { lastChunkId: string; chapter: number; orderIndex: number; totalChunks: number }): void {
   const existing = getProgress(bookId);
   const next: ReadingProgress = { ...progress, completedAt: existing?.completedAt ?? null };
   localStorage.setItem(storageKey(bookId), JSON.stringify(next));
@@ -1094,15 +1103,17 @@ git commit -m "feat: add localStorage-based reading progress tracking"
 - Create: `components/reader/ProgressTracker.tsx`
 - Create: `components/reader/ContinueReadingButton.tsx`
 - Create: `components/reader/BookProgressBar.tsx`
-- Modify: `app/(reader)/books/[bookId]/(with-tabs)/read/[chunkId]/page.tsx`
+- Modify: `app/(reader)/books/[bookId]/(with-tabs)/read/[chapter]/page.tsx`
 - Modify: `app/(reader)/books/[bookId]/page.tsx`
 - Modify: `components/reader/BookCard.tsx`
 
 **Interfaces:**
-- Consumes: `getProgress`, `setProgress` from Task 6 (`lib/readingProgress.ts`).
-- Produces: the reading page's "Next" button becomes conditional on whether a next chunk exists — the no-next-chunk branch links to `/books/[bookId]/complete`, a route Task 8 creates. Until Task 8 exists, that link will 404 if actually clicked on the last chunk of a book — acceptable within this task (verified by Task 8, not this one), since no test book's last chunk needs to be manually reached as part of this task's own verification.
+- Consumes: `getProgress`, `setProgress` from Task 6 (`lib/readingProgress.ts`); `chapter` from `ReadTarget` (`lib/resolveReadChunk.ts`, already returns it).
+- Produces: the chapter page's "Next" link becomes conditional on whether a next chapter exists — the no-next-chapter branch links to `/books/[bookId]/complete`, a route Task 8 creates. Until Task 8 exists, that link will 404 if actually clicked on a book's last chapter — acceptable within this task (verified by Task 8, not this one).
 
 - [ ] **Step 1: Create `ProgressTracker`, a silent client component that records progress on mount**
+
+Progress is recorded at chapter granularity: the chapter page passes its *last* chunk's id/order_index (not a per-chunk position within the chapter), since the resume target is a chapter route.
 
 ```typescript
 // components/reader/ProgressTracker.tsx
@@ -1111,64 +1122,131 @@ git commit -m "feat: add localStorage-based reading progress tracking"
 import { useEffect } from 'react';
 import { setProgress } from '@/lib/readingProgress';
 
-export function ProgressTracker({ bookId, chunkId, orderIndex, totalChunks }: { bookId: string; chunkId: string; orderIndex: number; totalChunks: number }) {
+export function ProgressTracker({ bookId, chunkId, chapter, orderIndex, totalChunks }: { bookId: string; chunkId: string; chapter: number; orderIndex: number; totalChunks: number }) {
   useEffect(() => {
-    setProgress(bookId, { lastChunkId: chunkId, orderIndex, totalChunks });
-  }, [bookId, chunkId, orderIndex, totalChunks]);
+    setProgress(bookId, { lastChunkId: chunkId, chapter, orderIndex, totalChunks });
+  }, [bookId, chunkId, chapter, orderIndex, totalChunks]);
 
   return null;
 }
 ```
 
-- [ ] **Step 2: Wire `ProgressTracker` into the reading page, and add the last-chunk "Finish" transition**
+- [ ] **Step 2: Wire `ProgressTracker` into the chapter page, and add the last-chapter "Finish" transition**
+
+Builds on the chapter-scroll page from the deviation note above (already fetches `chunks`, `previousChapter`, `nextChapter`, and renders `ScrollProgressBar`). Add a total-chunks count for the progress bar, mount `ProgressTracker` with the chapter's last chunk, and change the `nextChapter`-less branch of the Next link to route to `/complete` instead of rendering nothing:
 
 ```typescript
-// app/(reader)/books/[bookId]/(with-tabs)/read/[chunkId]/page.tsx
-import { getSupabaseServerClient } from '@/lib/supabase/server';
+// app/(reader)/books/[bookId]/(with-tabs)/read/[chapter]/page.tsx
 import Link from 'next/link';
-import { Button } from '@/components/ui/button';
+import { notFound } from 'next/navigation';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
+import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { ScrollProgressBar } from '@/components/reader/ScrollProgressBar';
 import { ProgressTracker } from '@/components/reader/ProgressTracker';
 
-export default async function ReadPage({ params }: { params: Promise<{ bookId: string; chunkId: string }> }) {
-  const { bookId, chunkId } = await params;
+export default async function ReadPage({ params }: { params: Promise<{ bookId: string; chapter: string }> }) {
+  const { bookId, chapter } = await params;
+  const chapterNum = Number(chapter);
   const supabase = await getSupabaseServerClient();
 
-  const { data: chunk } = await supabase.from('chunks').select('*').eq('id', chunkId).single();
   const { data: book } = await supabase.from('books').select('title').eq('id', bookId).single();
-  const { data: nextChunk } = await supabase
+
+  const { data: chunks } = await supabase
+    .from('chunks')
+    .select('id, abridged_text, order_index')
+    .eq('book_id', bookId)
+    .eq('chapter', chapterNum)
+    .order('order_index');
+
+  if (!chunks || chunks.length === 0) {
+    notFound();
+  }
+
+  const { data: previousChapter } = await supabase
     .from('chunks')
     .select('id')
     .eq('book_id', bookId)
-    .gt('order_index', chunk!.order_index)
-    .order('order_index')
+    .eq('chapter', chapterNum - 1)
     .limit(1)
     .maybeSingle();
+
+  const { data: nextChapter } = await supabase
+    .from('chunks')
+    .select('id')
+    .eq('book_id', bookId)
+    .eq('chapter', chapterNum + 1)
+    .limit(1)
+    .maybeSingle();
+
   const { count: totalChunks } = await supabase
     .from('chunks')
     .select('id', { count: 'exact', head: true })
     .eq('book_id', bookId);
 
-  const progressPct = totalChunks && totalChunks > 1 ? Math.round((chunk!.order_index / (totalChunks - 1)) * 100) : 0;
+  const lastChunk = chunks[chunks.length - 1];
 
   return (
-    <main className="mx-auto max-w-xl p-6">
-      <ProgressTracker bookId={bookId} chunkId={chunkId} orderIndex={chunk!.order_index} totalChunks={totalChunks ?? 0} />
-      <div className="mb-6 h-1.5 w-full rounded-full bg-muted">
-        <div className="h-1.5 rounded-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
-      </div>
-      <p className="mb-4 font-sans text-xs uppercase tracking-wide text-muted-foreground">Abridged Edition</p>
-      <p className="font-serif text-lg leading-relaxed">{chunk!.abridged_text}</p>
-      <Button
-        className="mt-6"
-        nativeButton={false}
-        render={
-          nextChunk ? (
-            <Link href={`/books/${bookId}/read/${nextChunk.id}`}>Next</Link>
+    <main className="relative">
+      <ScrollProgressBar />
+      <ProgressTracker bookId={bookId} chunkId={lastChunk.id} chapter={chapterNum} orderIndex={lastChunk.order_index} totalChunks={totalChunks ?? 0} />
+      <article className="mx-auto max-w-[700px] px-5 py-16 md:py-24">
+        <header className="mb-16 text-center">
+          <span className="font-sans text-xs font-semibold tracking-widest text-secondary uppercase">
+            Chapter {chapterNum}
+          </span>
+          {book?.title && <h1 className="mt-4 font-serif text-3xl font-bold text-foreground">{book.title}</h1>}
+        </header>
+        <div className="reading-body space-y-8 text-lg leading-[1.8] text-foreground">
+          {chunks.map((chunk, i) => (
+            <p
+              key={chunk.id}
+              className={
+                i === 0
+                  ? 'first-letter:float-left first-letter:pt-1 first-letter:pr-2 first-letter:font-serif first-letter:text-7xl first-letter:font-bold'
+                  : undefined
+              }
+            >
+              {chunk.abridged_text}
+            </p>
+          ))}
+        </div>
+        <div className="mt-24 flex items-center justify-between border-t border-border pt-12">
+          {previousChapter ? (
+            <Link
+              href={`/books/${bookId}/read/${chapterNum - 1}`}
+              className="group flex items-center gap-4 text-foreground hover:text-secondary"
+            >
+              <span className="flex size-14 items-center justify-center rounded-full border border-border transition-colors group-hover:bg-foreground group-hover:text-background">
+                <ArrowLeft className="size-5" />
+              </span>
+              <span className="font-sans text-xs font-semibold tracking-widest uppercase">Previous</span>
+            </Link>
           ) : (
-            <Link href={`/books/${bookId}/complete`}>Finish {book?.title ?? 'the Book'}</Link>
-          )
-        }
-      />
+            <span />
+          )}
+          {nextChapter ? (
+            <Link
+              href={`/books/${bookId}/read/${chapterNum + 1}`}
+              className="group flex items-center gap-4 text-foreground hover:text-secondary"
+            >
+              <span className="font-sans text-xs font-semibold tracking-widest uppercase">Next</span>
+              <span className="flex size-14 items-center justify-center rounded-full border border-border transition-colors group-hover:bg-foreground group-hover:text-background">
+                <ArrowRight className="size-5" />
+              </span>
+            </Link>
+          ) : (
+            <Link
+              href={`/books/${bookId}/complete`}
+              className="group flex items-center gap-4 text-foreground hover:text-secondary"
+            >
+              <span className="font-sans text-xs font-semibold tracking-widest uppercase">Finish {book?.title ?? 'the Book'}</span>
+              <span className="flex size-14 items-center justify-center rounded-full border border-border transition-colors group-hover:bg-foreground group-hover:text-background">
+                <ArrowRight className="size-5" />
+              </span>
+            </Link>
+          )}
+        </div>
+      </article>
     </main>
   );
 }
@@ -1185,21 +1263,21 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { getProgress } from '@/lib/readingProgress';
 
-export function ContinueReadingButton({ bookId, firstChunkId }: { bookId: string; firstChunkId: string }) {
-  const [target, setTarget] = useState<{ chunkId: string; label: string }>({ chunkId: firstChunkId, label: 'Start Reading' });
+export function ContinueReadingButton({ bookId, firstChapter }: { bookId: string; firstChapter: number }) {
+  const [target, setTarget] = useState<{ chapter: number; label: string }>({ chapter: firstChapter, label: 'Start Reading' });
 
   useEffect(() => {
     const progress = getProgress(bookId);
     if (!progress) return;
     if (progress.completedAt) {
-      setTarget({ chunkId: firstChunkId, label: 'Read Again' });
+      setTarget({ chapter: firstChapter, label: 'Read Again' });
     } else {
-      setTarget({ chunkId: progress.lastChunkId, label: 'Continue Reading' });
+      setTarget({ chapter: progress.chapter, label: 'Continue Reading' });
     }
-  }, [bookId, firstChunkId]);
+  }, [bookId, firstChapter]);
 
   return (
-    <Button nativeButton={false} render={<Link href={`/books/${bookId}/read/${target.chunkId}`}>{target.label}</Link>} />
+    <Button nativeButton={false} render={<Link href={`/books/${bookId}/read/${target.chapter}`}>{target.label}</Link>} />
   );
 }
 ```
@@ -1207,10 +1285,10 @@ export function ContinueReadingButton({ bookId, firstChunkId }: { bookId: string
 In `app/(reader)/books/[bookId]/page.tsx`, add the import `import { ContinueReadingButton } from '@/components/reader/ContinueReadingButton';` and replace the existing `{readTarget && (<Button ...>...)}` block with:
 
 ```typescript
-        {readTarget && <ContinueReadingButton bookId={bookId} firstChunkId={readTarget.chunkId} />}
+        {readTarget && <ContinueReadingButton bookId={bookId} firstChapter={readTarget.chapter} />}
 ```
 
-`readTarget` (from `resolveReadChunkId`, unchanged) still provides the server-rendered first-chunk fallback; the client component upgrades the label/target after mount based on `localStorage`. This does not touch or remove the `reading_progress`/auth code path inside `resolveReadChunkId` — it stays exactly as it is today.
+`readTarget` (from `resolveReadChunkId`, unchanged) still provides the server-rendered first-chapter fallback; the client component upgrades the label/target after mount based on `localStorage`. This does not touch or remove the `reading_progress`/auth code path inside `resolveReadChunkId` — it stays exactly as it is today.
 
 - [ ] **Step 4: Create `BookProgressBar` and add it to `BookCard`**
 
@@ -1263,12 +1341,12 @@ Expected: all tests pass.
 
 - [ ] **Step 6: Verify in browser**
 
-Using Chrome DevTools MCP: open a book, read through a few chunks, then navigate back to `/library` — confirm the progress bar now appears under that book's title/author with the correct percentage. Navigate to that book's overview page — confirm the button now reads "Continue Reading" and links to the chunk you left off at. Confirm a book you haven't started yet shows no progress bar on its library card and "Start Reading" on its overview page.
+Using Chrome DevTools MCP: open a book, read a chapter or two, then navigate back to `/library` — confirm the progress bar now appears under that book's title/author with the correct percentage. Navigate to that book's overview page — confirm the button now reads "Continue Reading" and links to the chapter you left off at. Confirm a book you haven't started yet shows no progress bar on its library card and "Start Reading" on its overview page.
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add components/reader/ProgressTracker.tsx components/reader/ContinueReadingButton.tsx components/reader/BookProgressBar.tsx "app/(reader)/books/[bookId]/(with-tabs)/read/[chunkId]/page.tsx" app/\(reader\)/books/\[bookId\]/page.tsx components/reader/BookCard.tsx
+git add components/reader/ProgressTracker.tsx components/reader/ContinueReadingButton.tsx components/reader/BookProgressBar.tsx "app/(reader)/books/[bookId]/(with-tabs)/read/[chapter]/page.tsx" app/\(reader\)/books/\[bookId\]/page.tsx components/reader/BookCard.tsx
 git commit -m "feat: wire localStorage reading progress into reading page, overview, and library card"
 ```
 
@@ -1351,7 +1429,7 @@ Expected: no errors.
 
 - [ ] **Step 4: Verify in browser end-to-end**
 
-Using Chrome DevTools MCP: pick the shortest test book (Yellow Wallpaper), click through every chunk via "Next" until reaching the last one, confirm the button now reads "Finish The Yellow Wallpaper", click it, and confirm the completion page renders with the cover image, title, and correct chunk count. Then navigate back to `/library` — confirm that book's card now shows "Finished" instead of a percentage. Navigate to its overview page — confirm the button now reads "Read Again".
+Using Chrome DevTools MCP: pick the shortest test book (Yellow Wallpaper), click through every chapter via "Next" until reaching the last one, confirm the link now reads "Finish The Yellow Wallpaper", click it, and confirm the completion page renders with the cover image, title, and correct chunk count. Then navigate back to `/library` — confirm that book's card now shows "Finished" instead of a percentage. Navigate to its overview page — confirm the button now reads "Read Again".
 
 - [ ] **Step 5: Commit**
 

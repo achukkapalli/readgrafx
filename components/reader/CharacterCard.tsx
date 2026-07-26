@@ -1,5 +1,3 @@
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-
 export function CharacterCard({
   name,
   description,
@@ -10,17 +8,19 @@ export function CharacterCard({
   portraitUrl: string | null;
 }) {
   return (
-    <div className="flex gap-4 rounded-xl border border-border bg-card p-4">
-      <div className="shrink-0 rounded-full ring-2 ring-secondary ring-offset-2 ring-offset-card">
-        <Avatar className="size-16">
-          {portraitUrl && <AvatarImage src={portraitUrl} alt={name} />}
-          <AvatarFallback>{name.slice(0, 2).toUpperCase()}</AvatarFallback>
-        </Avatar>
+    <article className="group">
+      <div className="mb-6 aspect-square w-full overflow-hidden border border-border bg-muted transition-all duration-500 group-hover:-translate-y-1">
+        {portraitUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={portraitUrl}
+            alt={name}
+            className="h-full w-full object-cover transition-transform duration-700 [filter:grayscale(100%)_contrast(120%)_brightness(90%)_sepia(20%)] group-hover:scale-105"
+          />
+        )}
       </div>
-      <div>
-        <div className="font-sans font-semibold">{name}</div>
-        <div className="mt-1 font-serif text-sm text-muted-foreground">{description}</div>
-      </div>
-    </div>
+      <h3 className="mb-2 font-serif text-xl font-semibold text-foreground">{name}</h3>
+      <p className="font-sans text-sm leading-relaxed text-muted-foreground">{description}</p>
+    </article>
   );
 }

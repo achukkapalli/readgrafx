@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
+import { BookProgressBar } from '@/components/reader/BookProgressBar';
 
 const POSTER_PALETTE = [
   { bg: '#E1522A', fg: '#FFF7F0' }, // vermillion
@@ -20,25 +21,25 @@ function posterColorForId(id: string): { bg: string; fg: string } {
 export function BookCard({ id, title, author, coverImageUrl }: { id: string; title: string; author: string; coverImageUrl: string | null }) {
   const { bg, fg } = posterColorForId(id);
   return (
-    <Link
-      href={`/books/${id}`}
-      className="relative block overflow-hidden rounded-xl p-6 transition-transform hover:-translate-y-1"
-      style={coverImageUrl ? undefined : { backgroundColor: bg, color: fg }}
-    >
-      {coverImageUrl && (
-        <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={coverImageUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
-          <div className="absolute inset-0 bg-black/45" />
-        </>
-      )}
-      <div className="relative" style={coverImageUrl ? { color: '#FFF7F0' } : undefined}>
-        <Badge variant="secondary" className="mb-4">
-          Abridged Edition
-        </Badge>
-        <div className="font-serif text-2xl font-semibold leading-tight">{title}</div>
-        <div className="mt-2 font-sans text-sm opacity-80">{author}</div>
+    <Link href={`/books/${id}`} className="group flex flex-col">
+      <div className="relative mb-4 aspect-[2/3] w-full overflow-hidden shadow-[0_0_0_0.5px_var(--border)] transition-transform duration-500 ease-out group-hover:-translate-y-2 group-hover:shadow-[0_20px_40px_-10px_rgba(0,0,0,0.25)]">
+        {coverImageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={coverImageUrl}
+            alt=""
+            className="h-full w-full object-cover grayscale transition-all duration-700 group-hover:grayscale-0"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center p-6 text-center" style={{ backgroundColor: bg, color: fg }}>
+            <span className="font-serif text-xl font-semibold leading-tight">{title}</span>
+          </div>
+        )}
+        <Badge className="absolute top-3 right-3">Abridged Edition</Badge>
       </div>
+      <div className="font-serif text-xl font-semibold leading-tight text-foreground">{title}</div>
+      <div className="mt-1 font-sans text-xs font-semibold tracking-widest text-muted-foreground uppercase">{author}</div>
+      <BookProgressBar bookId={id} />
     </Link>
   );
 }
