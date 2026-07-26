@@ -1,36 +1,60 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ReadGrafX
 
-## Getting Started
+A reading companion for public-domain classics: faithful, essence-preserving **abridgments** of books from Project Gutenberg / Standard Ebooks, paired with a **character list** (real portraits, sourced from Openverse's public-domain/CC0 image archive) and lightweight **reading progress tracking**.
 
-First, run the development server:
+The full product framing — problem statement, MVP scope, long-term vision, success metrics — lives in [`docs/ReadGrafX_Product_Context.md`](docs/ReadGrafX_Product_Context.md). This README covers running and understanding the codebase.
+
+## How it's put together
+
+Two systems share one Supabase database:
+
+- **`app/`** — the Next.js reader app end users interact with (library, book overview, per-chapter reading view, character list). Uses the Supabase **anon** key, reads-only against published books (RLS-enforced).
+- **`pipeline/`** — offline, CLI-only content pipeline (ingest → abridge → chunk → extract characters → source images) run locally per book, before that book is visible to any reader. Uses the Supabase **service-role** key and calls paid/rate-limited APIs (Groq for text, Openverse for images). Never imported by `app/` — kept in a separate top-level directory on purpose.
+
+Full architecture — schema, API surface, pipeline step order — is in [`docs/architecture.md`](docs/architecture.md).
+
+## Getting started
+
+Requires Node 20+ and a Supabase project.
 
 ```bash
+npm install
+cp .env.local.example .env.local   # then fill in the values below
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000) — it redirects to `/library`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Environment variables
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Only two are needed to run the **app**:
 
-## Learn More
+| Variable | Used by |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | `lib/supabase/client.ts`, `lib/supabase/server.ts` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | same |
 
-To learn more about Next.js, take a look at the following resources:
+The rest of `.env.local.example` (`SUPABASE_SERVICE_ROLE_KEY`, `GROQ_API_KEY`, `IMAGE_API_KEY`, `IMAGE_PROVIDER`) is only needed to run the **pipeline** locally (`pipeline/run.ts` and friends) — never required for `npm run dev`/`build`, and should never be set on a deployed environment.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Scripts
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+npm run dev      # start the dev server (Turbopack)
+npm run build    # production build
+npm run start    # run a production build locally
+npm run lint     # eslint
+npx vitest run   # test suite (pipeline + app, fixture-based, no live API calls)
+npx tsc --noEmit # typecheck
+```
 
-## Deploy on Vercel
+## Docs
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- [`docs/ReadGrafX_Product_Context.md`](docs/ReadGrafX_Product_Context.md) — what this is and why, MVP scope, success metrics.
+- [`docs/architecture.md`](docs/architecture.md) — schema, API surface, pipeline design.
+- [`docs/implementationPlan.md`](docs/implementationPlan.md) — the build log this was implemented against, including deviation notes where shipped behavior diverged from the original design.
+- [`docs/improvementAreas.md`](docs/improvementAreas.md) — a standing audit of known gaps, annotated as items get resolved.
+- [`docs/deploymentPlan.md`](docs/deploymentPlan.md) — how this deploys to Vercel.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Deployment
+
+Deploys to Vercel from this repo's `master` branch. See [`docs/deploymentPlan.md`](docs/deploymentPlan.md) for the full walkthrough (env vars, what *not* to set, verification checklist).
