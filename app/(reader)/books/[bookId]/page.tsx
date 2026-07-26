@@ -27,6 +27,12 @@ export default async function BookOverviewPage({ params }: { params: Promise<{ b
 
   return (
     <main className="mx-auto max-w-[1200px] px-5 py-16 md:px-16 md:py-24">
+      <Link
+        href="/library"
+        className="mb-10 inline-block font-sans text-xs font-semibold tracking-widest text-muted-foreground uppercase hover:text-primary"
+      >
+        ← Library
+      </Link>
       <div className="flex flex-col items-center gap-12 lg:flex-row lg:items-start lg:gap-24">
         <div className="flex w-full justify-center lg:w-1/2 lg:justify-start">
           <div className="relative aspect-[2/3] w-full max-w-[420px] overflow-hidden shadow-[0_0_0_0.5px_var(--border)]">
