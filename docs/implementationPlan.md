@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build ReadGrafX end-to-end — offline content pipeline (ingest → abridge → chunk → illustrate → character-extract) plus the reader web app (library, paginated reading, illustration reveal, spoiler-safe character list) — validated first on 3 short books, then scaled to the 12-title sample batch, then beta. **Scene illustrations + illustration reveal are deferred post-MVP as of 2026-07-06 (see Global Constraints); character portraits stay in scope.**
+**Goal:** Build ReadGrafX end-to-end — offline content pipeline (ingest → abridge → chunk → illustrate → character-extract) plus the reader web app (library, reading view, illustration reveal, character list) — validated first on 3 short books, then scaled to the 12-title sample batch, then beta. **Scene illustrations + illustration reveal are deferred post-MVP as of 2026-07-06 (see Global Constraints); character portraits stay in scope.** **The character list dropped position/auth gating on 2026-07-11 and the reading view was rearchitected from per-chunk pagination to per-chapter scroll on 2026-07-26 — see Global Constraints.**
 
 **Architecture:** See `architecture.md` for full detail. Two systems, one Supabase DB: `pipeline/` (Node/TS CLI scripts, service-role key, paid API calls, run once per book) and `app/` (Next.js reader, anon/user key, RLS-scoped reads). Character chat is a separately-tracked Phase 12 experiment, not core scope.
 
@@ -12,12 +12,16 @@
 
 > **DEVIATION (2026-07-06, MVP scope reduction):** scene illustrations (key-moment selection → scene extraction → image generation → the "Illustrate this scene" reveal UI) are **out of MVP scope**. Character portraits stay in scope. `pipeline/run.ts`'s `runPipelineForBook` no longer calls `selectKeyMoments`/`extractScene`/`generateAndStoreIllustration`; `is_published` now gates on abridge/chunk/character-extraction + portrait generation only. The already-built code for the dropped feature (`selectKeyMoments.ts`, `extractScene.ts`, `generateIllustrations.ts`, `app/api/illustrations/[chunkId]/route.ts`, `components/reader/IllustrationOverlay.tsx`) is kept as post-MVP scaffolding, not deleted — see Phase 8's note. Every mention of "illustrate"/"illustration" below in Phases 4-8 refers to this now-deferred feature unless it specifically says "portrait."
 
+> **DEVIATION (2026-07-11, character list gating dropped):** the position-gated, auth-gated character list built in Phase 9 (`app/api/characters/route.ts`, `upToChunk` server-derived from `reading_progress`) was replaced by commit `dbf347c` — the character list is now public and shows every character in the book immediately via `lib/getBookCharacters.ts`, no auth required. Each character's description still pins to their *first-appearance* snapshot as a soft anti-spoiler measure, but there's no longer a hard gate on which characters appear. Phase 9 below is a historical record of what was originally built, not what ships today — see its "Further Actual" note and `docs/architecture.md` §4/§6 (updated 2026-07-26) for the current design.
+
+> **DEVIATION (2026-07-26, reading view rearchitected):** the paginated per-chunk reading view built in Task 7.3 (`read/[chunkId]/page.tsx`) was replaced by a per-chapter continuous-scroll view (`read/[chapter]/page.tsx`, `ScrollProgressBar`). Reading-progress tracking was also rebuilt on `localStorage` (`lib/readingProgress.ts`) rather than the auth-gated `reading_progress` table/`POST /api/progress` route — that route still exists and still requires `auth.uid()`, but nothing in the app calls it anymore since no auth UI exists. See `docs/superpowers/plans/2026-07-12-reading-engagement-redesign.md` (now fully implemented) and Task 7.3's "Further Actual" note.
+
 - All abridging, chunking, key-moment, scene, and character extraction runs on **abridged text only** — original text is never stored per-chunk, only used transiently as abridging input (Technical Spec §2).
 - `characters`/`character_snapshots` extraction MUST process chunks in strict `order_index` order, feeding the model only text seen so far — never parallelize across chunks (Technical Spec §4, architecture.md §5 step 5). This is the spoiler-safety mechanism; breaking the ordering breaks spoiler safety silently.
 - Illustrations and portraits are shared assets generated once per book, never per-user, never on-demand at read time (Technical Spec §5). *(Illustrations deferred post-MVP per above; portraits still apply.)*
 - Every book row stays `is_published = false` until all pipeline steps succeed for every chapter (architecture.md §4, §5). *(For MVP: abridge/chunk/character-extraction + portraits — not scene illustrations.)*
 - UI must label every book's text "Abridged Edition" — no toggle to unabridged text in MVP (Product Context §4).
-- Character-list position gating (`upToChunk`) must be derived server-side from the authenticated user's `reading_progress`, never trusted from a client query param (architecture.md §6).
+- ~~Character-list position gating (`upToChunk`) must be derived server-side from the authenticated user's `reading_progress`, never trusted from a client query param (architecture.md §6).~~ **Superseded 2026-07-11** — the character list is now public/ungated, see the DEVIATION note above.
 - Use the 3 "fast pipeline-testing" books first (`ReadGrafX_Sample_Batch_URLs.md`) to validate the full pipeline before running it against the other 9 (some of which — Dracula, Jane Eyre — are 300+ pages and expensive to re-run if a prompt is wrong).
 - **The Great Gatsby** entered US public domain in 2021 — if hosting serves non-US readers, confirm local public-domain status before including it in any published batch.
 
@@ -1604,6 +1608,8 @@ git commit -m "feat: add paginated reading view with progress tracking"
 
 **Further Actual (2026-07-06, MVP scope reduction):** the illustration query (`supabase.from('illustrations')...`) and the `data-testid="illustrate-indicator"` button shown in Step 5's code above were removed from the reading page entirely, not left as dead code — scene illustrations are out of MVP scope (see Global Constraints) and no `illustrations` rows will ever exist for MVP, so keeping a query+button that always renders nothing would be misleading. Committed as `64a9907`.
 
+**Further Actual (2026-07-26, reading-engagement redesign):** this page was later rearchitected from per-chunk pagination (`read/[chunkId]/page.tsx`, one chunk per page, gated `POST /api/progress`) to per-chapter continuous scroll (`read/[chapter]/page.tsx`, all of a chapter's chunks on one page, with `ScrollProgressBar`). `read/[chunkId]/page.tsx` no longer exists. Progress tracking was also rebuilt as a `localStorage`-based mechanism (`lib/readingProgress.ts`, `ProgressTracker`/`ContinueReadingButton`/`BookProgressBar`/`CompletionMarker`) rather than the auth-gated `reading_progress`/`POST /api/progress` path built above — that path is still in the codebase but unused in practice, since no auth UI exists (see Section 1's Global Constraints and `docs/improvementAreas.md` Architecture #1). Full detail and rationale in `docs/superpowers/plans/2026-07-12-reading-engagement-redesign.md`.
+
 ---
 
 ## Phase 8: Reader App — Illustration Reveal
@@ -1898,6 +1904,8 @@ git commit -m "feat: add spoiler-safe character list"
 ```
 
 **Actual:** committed as `09df6c0`.
+
+**Further Actual (2026-07-11, superseded):** this entire position-gated/auth-gated design was replaced five days later by commit `dbf347c` ("make character list public and first-appearance-only, drop position gating"). `app/api/characters/route.ts` was deleted; the character list is now server-rendered directly via `lib/getBookCharacters.ts`, showing **all** of a book's characters immediately, with no auth requirement and no dependency on `reading_progress`. Each character's description is still pinned to their *first-appearance* `character_snapshots` row (not the latest one) as a soft, static anti-spoiler measure, but the hard gate on *which characters appear at all* is gone. This was a deliberate product call, not an oversight — see `docs/improvementAreas.md` Architecture #2 for the open question it leaves (worth re-deciding explicitly if auth is ever built) — but it was never back-filled into this plan or into `architecture.md` §4/§6 until 2026-07-26. `docs/architecture.md` has since been corrected to describe the current behavior.
 
 ---
 

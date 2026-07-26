@@ -1,5 +1,7 @@
 # Reading Engagement Redesign Implementation Plan
 
+> **STATUS: COMPLETE (2026-07-26).** All 8 tasks implemented, typechecked, tested (71/71 passing), and smoke-verified against the dev server for all 3 fast-test books. See commits `5fec54d`, `309a714`, `efe66ad` for Tasks 6-8 (Tasks 1-4/3b were committed earlier: `ad87153`, `01f7e7e`, `b431b4a`, `39b4530`, `acba07d`, `545b40b`, `216defd`, `c008c49`). `docs/architecture.md` and `docs/implementationPlan.md` have been updated to reflect the shipped design.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Give the reader app a real visual identity (web-sourced book covers, author portraits, character portraits, atmosphere backgrounds) and real momentum toward finishing a book (visible progress on the library and overview pages, a designed completion moment) — without depending on any image-generation API.
@@ -30,7 +32,7 @@
 **Interfaces:**
 - Produces: `books.cover_image_url`, `books.cover_image_credit`, `books.author_image_url`, `books.author_image_credit`, `character_snapshots.portrait_credit` — all nullable `text`, consumed by every later task in this plan.
 
-- [ ] **Step 1: Write the migration**
+- [x] **Step 1: Write the migration**
 
 ```sql
 -- supabase/migrations/0006_image_sourcing_fields.sql
@@ -43,7 +45,7 @@ alter table character_snapshots add column portrait_credit text;
 
 No RLS changes needed: existing policies (`supabase/migrations/0002_rls_policies.sql`) gate on whole-row `USING` clauses tied to `books.is_published`, not specific columns, so new nullable columns on `books` and `character_snapshots` are automatically covered by the existing "readable if parent book is published" policies.
 
-- [ ] **Step 2: Apply the migration**
+- [x] **Step 2: Apply the migration**
 
 ```bash
 npx supabase db push
@@ -51,7 +53,7 @@ npx supabase db push
 
 Expected: confirms the new migration applied with no errors.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add supabase/migrations/0006_image_sourcing_fields.sql
@@ -69,7 +71,7 @@ git commit -m "feat: add schema columns for web-sourced book/author/portrait ima
 **Interfaces:**
 - Produces: `searchOpenverse(query: string): Promise<{ url: string; credit: string } | null>` — consumed by Task 3.
 
-- [ ] **Step 1: Verify the real Openverse API response shape before writing the parser**
+- [x] **Step 1: Verify the real Openverse API response shape before writing the parser**
 
 Run this exact command and read the real JSON response:
 
@@ -79,7 +81,7 @@ curl -s "https://api.openverse.org/v1/images/?q=Jekyll%20and%20Hyde%20book%20cov
 
 Confirm the response is a JSON object with a `results` array, and that each result object has (at minimum) a `url` field, a `creator` field, and a `license` field — these exact field names are what `searchOpenverse` below parses. **If the real response uses different field names, adjust the implementation in Step 3 to match the real API, not what's written here** — this file's job is to be correct against the live API, not against this plan's guess at it.
 
-- [ ] **Step 2: Write the failing test**
+- [x] **Step 2: Write the failing test**
 
 ```typescript
 // tests/pipeline/openverse.test.ts
@@ -118,12 +120,12 @@ describe('searchOpenverse', () => {
 });
 ```
 
-- [ ] **Step 3: Run test to verify it fails**
+- [x] **Step 3: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/openverse.test.ts`
 Expected: FAIL — `pipeline/lib/openverse.ts` does not exist yet.
 
-- [ ] **Step 4: Implement `searchOpenverse`**
+- [x] **Step 4: Implement `searchOpenverse`**
 
 ```typescript
 // pipeline/lib/openverse.ts
@@ -149,12 +151,12 @@ export async function searchOpenverse(query: string): Promise<ImageResult | null
 
 If Step 1's live check showed different field names, adjust this implementation accordingly before proceeding (and update the test's mock response shape to match reality).
 
-- [ ] **Step 5: Run test to verify it passes**
+- [x] **Step 5: Run test to verify it passes**
 
 Run: `npx vitest run tests/pipeline/openverse.test.ts`
 Expected: PASS (3 tests)
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add pipeline/lib/openverse.ts tests/pipeline/openverse.test.ts
@@ -174,7 +176,7 @@ git commit -m "feat: add Openverse public-domain image search client"
 - Consumes: `searchOpenverse` from Task 2 (`pipeline/lib/openverse.ts`).
 - Produces: `sourceImagesForBook(book, characters, deps): Promise<void>` (pure orchestration, unit tested) and `runImageSourcingForBook(bookId: string): Promise<void>` (real-Supabase wrapper, CLI entry point, not unit tested — matches `pipeline/run.ts`/`pipeline/backfillCharacters.ts` precedent) — the latter is consumed by `pipeline/run.ts`.
 
-- [ ] **Step 1: Write the failing test for the pure orchestration function**
+- [x] **Step 1: Write the failing test for the pure orchestration function**
 
 ```typescript
 // tests/pipeline/sourceImages.test.ts
@@ -245,12 +247,12 @@ describe('sourceImagesForBook', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/sourceImages.test.ts`
 Expected: FAIL — `pipeline/sourceImages.ts` does not exist yet.
 
-- [ ] **Step 3: Implement `sourceImagesForBook` and `runImageSourcingForBook`**
+- [x] **Step 3: Implement `sourceImagesForBook` and `runImageSourcingForBook`**
 
 ```typescript
 // pipeline/sourceImages.ts
@@ -349,12 +351,12 @@ if (require.main === module) {
 }
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/pipeline/sourceImages.test.ts`
 Expected: PASS (4 tests)
 
-- [ ] **Step 5: Wire into `pipeline/run.ts`, replacing the AI-portrait-generation call**
+- [x] **Step 5: Wire into `pipeline/run.ts`, replacing the AI-portrait-generation call**
 
 In `pipeline/run.ts`, remove the `import { generatePortraitForSnapshot } from './generatePortraits';` line and add:
 
@@ -386,7 +388,7 @@ no longer called here, the same way the deferred scene-illustration code
 above is kept but unused.
 ```
 
-- [ ] **Step 6: Typecheck and run the full suite**
+- [x] **Step 6: Typecheck and run the full suite**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors. (This will surface if `generatePortraitForSnapshot`'s import removal leaves anything else referencing it in `run.ts` — it shouldn't.)
@@ -394,14 +396,14 @@ Expected: no errors. (This will surface if `generatePortraitForSnapshot`'s impor
 Run: `npx vitest run`
 Expected: all tests pass.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add pipeline/sourceImages.ts tests/pipeline/sourceImages.test.ts pipeline/run.ts
 git commit -m "feat: source real book/author/character images from Openverse, replacing AI portrait generation"
 ```
 
-- [ ] **Step 8: Run image sourcing live for the 3 published test books**
+- [x] **Step 8: Run image sourcing live for the 3 published test books**
 
 ```bash
 npx tsx --env-file=.env.local pipeline/sourceImages.ts c5177699-a178-4165-b158-6ae80e100781
@@ -411,7 +413,7 @@ npx tsx --env-file=.env.local pipeline/sourceImages.ts cfa0a136-544f-4089-9fac-5
 
 Expected: each prints `Image sourcing complete for book <id>` with no error. Unlike the character-extraction backfill from the prior plan, this involves only a handful of plain HTTP calls per book (no LLM token budget, no long retry-after waits), so it should complete in seconds — but if any single call unexpectedly hangs, run it in the background rather than blocking, per this project's prior experience with long-running pipeline scripts.
 
-- [ ] **Step 9: Verify the live data**
+- [x] **Step 9: Verify the live data**
 
 ```bash
 export $(grep -E "^NEXT_PUBLIC_SUPABASE_URL=|^SUPABASE_SERVICE_ROLE_KEY=" .env.local | xargs -d'\n')
@@ -442,7 +444,7 @@ Real people (e.g. a book's author, already handled separately by the unchanged, 
 - Produces: `buildCharacterPortraitQuery(name: string, description: string): string` (new, exported from `pipeline/sourceImages.ts`) — pure function, unit tested directly.
 - Modifies: `CharacterImageInput` gains a `description: string` field.
 
-- [ ] **Step 1: Write the failing test for the query-building logic**
+- [x] **Step 1: Write the failing test for the query-building logic**
 
 ```typescript
 // tests/pipeline/buildCharacterPortraitQuery.test.ts
@@ -467,12 +469,12 @@ describe('buildCharacterPortraitQuery', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/pipeline/buildCharacterPortraitQuery.test.ts`
 Expected: FAIL — `buildCharacterPortraitQuery` is not exported from `pipeline/sourceImages.ts` yet.
 
-- [ ] **Step 3: Add the `category` option to `searchOpenverse`**
+- [x] **Step 3: Add the `category` option to `searchOpenverse`**
 
 In `pipeline/lib/openverse.ts`, change the function signature and body to:
 
@@ -501,7 +503,7 @@ export async function searchOpenverse(query: string, options?: { category?: stri
 
 (This is the existing try/catch-wrapped body from the earlier fix, just adding the `category` param — do not remove the try/catch.)
 
-- [ ] **Step 4: Implement `buildCharacterPortraitQuery` and wire it into `sourceImagesForBook`**
+- [x] **Step 4: Implement `buildCharacterPortraitQuery` and wire it into `sourceImagesForBook`**
 
 In `pipeline/sourceImages.ts`, add near the top of the file (after the imports):
 
@@ -558,7 +560,7 @@ export type SourceImagesDeps = {
 };
 ```
 
-- [ ] **Step 5: Update `runImageSourcingForBook` to fetch each character's description**
+- [x] **Step 5: Update `runImageSourcingForBook` to fetch each character's description**
 
 In `pipeline/sourceImages.ts`, `runImageSourcingForBook`'s per-character snapshot query currently selects only `portrait_url`. Change it to also select `description`, and pass it through:
 
@@ -575,7 +577,7 @@ In `pipeline/sourceImages.ts`, `runImageSourcingForBook`'s per-character snapsho
   }
 ```
 
-- [ ] **Step 6: Update `sourceImagesForBook`'s existing tests for the new `description` field and query format**
+- [x] **Step 6: Update `sourceImagesForBook`'s existing tests for the new `description` field and query format**
 
 In `tests/pipeline/sourceImages.test.ts`, update the two tests that construct `CharacterImageInput` fixtures to include a `description` field, and update their assertions to expect the new role-based query instead of the old name-based one:
 
@@ -616,12 +618,12 @@ In `tests/pipeline/sourceImages.test.ts`, update the two tests that construct `C
 
 The other two tests (cover/author sourcing, never-overwrite) pass `characters: []` and are unaffected by this change — leave them as-is.
 
-- [ ] **Step 7: Run all tests to verify they pass**
+- [x] **Step 7: Run all tests to verify they pass**
 
 Run: `npx vitest run tests/pipeline/buildCharacterPortraitQuery.test.ts tests/pipeline/sourceImages.test.ts tests/pipeline/openverse.test.ts`
 Expected: PASS (all tests across all three files).
 
-- [ ] **Step 8: Typecheck and run the full suite**
+- [x] **Step 8: Typecheck and run the full suite**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors.
@@ -629,14 +631,14 @@ Expected: no errors.
 Run: `npx vitest run`
 Expected: all tests pass.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add pipeline/lib/openverse.ts pipeline/sourceImages.ts tests/pipeline/sourceImages.test.ts tests/pipeline/buildCharacterPortraitQuery.test.ts
 git commit -m "feat: source character portraits by role/archetype with sketch/illustration bias"
 ```
 
-- [ ] **Step 10: Re-run image sourcing live for the 3 books**
+- [x] **Step 10: Re-run image sourcing live for the 3 books**
 
 ```bash
 npx tsx --env-file=.env.local pipeline/sourceImages.ts c5177699-a178-4165-b158-6ae80e100781
@@ -646,7 +648,7 @@ npx tsx --env-file=.env.local pipeline/sourceImages.ts cfa0a136-544f-4089-9fac-5
 
 Since book/author fields are already non-null for 2 of these books, this run will only attempt to fill still-null fields — for Metamorphosis, it will also retry the cover/author search (still likely to find nothing new, that's fine), and for all 3 books it will attempt every character portrait (all still null from Task 3's run).
 
-- [ ] **Step 11: Verify the live data**
+- [x] **Step 11: Verify the live data**
 
 ```bash
 export $(grep -E "^NEXT_PUBLIC_SUPABASE_URL=|^SUPABASE_SERVICE_ROLE_KEY=" .env.local | xargs -d'\n')
@@ -669,7 +671,7 @@ Expected: a meaningfully higher hit rate than 0/14 (exact count depends on live 
 - Consumes: `books.cover_image_url`, `books.author_image_url` from Task 1/3.
 - Produces: `BookCard`'s prop shape gains `coverImageUrl: string | null` — no other file in this plan consumes `BookCard` directly besides the library page.
 
-- [ ] **Step 1: Add real cover image support to `BookCard`, with the existing color poster as fallback**
+- [x] **Step 1: Add real cover image support to `BookCard`, with the existing color poster as fallback**
 
 ```typescript
 // components/reader/BookCard.tsx
@@ -719,7 +721,7 @@ export function BookCard({ id, title, author, coverImageUrl }: { id: string; tit
 }
 ```
 
-- [ ] **Step 2: Pass the new field from the library page**
+- [x] **Step 2: Pass the new field from the library page**
 
 ```typescript
 // app/(reader)/library/page.tsx
@@ -754,7 +756,7 @@ export default async function LibraryPage() {
 }
 ```
 
-- [ ] **Step 3: Show cover + author image on the book overview page**
+- [x] **Step 3: Show cover + author image on the book overview page**
 
 ```typescript
 // app/(reader)/books/[bookId]/page.tsx
@@ -833,16 +835,16 @@ export default async function BookOverviewPage({ params }: { params: Promise<{ b
 }
 ```
 
-- [ ] **Step 4: Typecheck**
+- [x] **Step 4: Typecheck**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors.
 
-- [ ] **Step 5: Verify in browser**
+- [x] **Step 5: Verify in browser**
 
 Using Chrome DevTools MCP: navigate to `/library` — confirm each card shows its real cover image (dark overlay + white text) if one was found, or the original color-poster treatment if not (there should be no book currently without a cover, per Task 3's live run, but the fallback code path should still be present and correct). Navigate to each book's overview page — confirm the cover image and author avatar render, and that a missing author image degrades to just the plain author name with no broken layout.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add components/reader/BookCard.tsx app/\(reader\)/library/page.tsx app/\(reader\)/books/\[bookId\]/page.tsx
@@ -862,7 +864,7 @@ git commit -m "feat: show real book cover and author images on library card and 
 - Consumes: `books.cover_image_url` (already fetched by Task 4's overview-page query; newly fetched by this task in the with-tabs layout).
 - Produces: `AtmosphereBackground({ imageUrl: string | null })` — a presentation-only component, no other task consumes it.
 
-- [ ] **Step 1: Create the component**
+- [x] **Step 1: Create the component**
 
 ```typescript
 // components/reader/AtmosphereBackground.tsx
@@ -878,7 +880,7 @@ export function AtmosphereBackground({ imageUrl }: { imageUrl: string | null }) 
 }
 ```
 
-- [ ] **Step 2: Wire it into the book overview page**
+- [x] **Step 2: Wire it into the book overview page**
 
 In `app/(reader)/books/[bookId]/page.tsx`, add the import:
 
@@ -894,7 +896,7 @@ And render it as the first child inside the `<main>` element (before the "← Li
       <Link href="/library" className="mb-6 inline-block font-sans text-sm text-muted-foreground hover:text-primary">
 ```
 
-- [ ] **Step 3: Wire it into the book-scoped nav layout (covers the read + characters pages)**
+- [x] **Step 3: Wire it into the book-scoped nav layout (covers the read + characters pages)**
 
 In `app/(reader)/books/[bookId]/(with-tabs)/layout.tsx`, add the import and extend the existing book query to also select `cover_image_url`:
 
@@ -948,16 +950,16 @@ export default async function BookLayout({
 }
 ```
 
-- [ ] **Step 4: Typecheck**
+- [x] **Step 4: Typecheck**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors.
 
-- [ ] **Step 5: Verify in browser, both light and dark mode**
+- [x] **Step 5: Verify in browser, both light and dark mode**
 
 Using Chrome DevTools MCP: navigate to a book's overview, read, and characters pages. Confirm a faint, blurred version of the cover art is visible behind the content in both light and dark mode, and that body text remains fully readable (no contrast problem) in both.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add components/reader/AtmosphereBackground.tsx app/\(reader\)/books/\[bookId\]/page.tsx "app/(reader)/books/[bookId]/(with-tabs)/layout.tsx"
@@ -983,7 +985,7 @@ Task 7 below is written against `read/[chapter]/page.tsx`, not the original chun
 **Interfaces:**
 - Produces: `getProgress(bookId): ReadingProgress | null`, `setProgress(bookId, {lastChunkId, chapter, orderIndex, totalChunks}): void`, `markCompleted(bookId): void`, and the `ReadingProgress` type (`{ lastChunkId: string; chapter: number; orderIndex: number; totalChunks: number; completedAt: string | null }`) — consumed by Task 7 and Task 8. `chapter` is the resume target for `ContinueReadingButton`, since the reading route is `/read/[chapter]`, not `/read/[chunkId]`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```typescript
 // tests/lib/readingProgress.test.ts
@@ -1036,12 +1038,12 @@ describe('readingProgress', () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/lib/readingProgress.test.ts`
 Expected: FAIL — `lib/readingProgress.ts` does not exist yet.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```typescript
 // lib/readingProgress.ts
@@ -1083,12 +1085,12 @@ export function markCompleted(bookId: string): void {
 
 Note the deliberate behavior in the 4th test: once a book is marked completed, later calls to `setProgress` (e.g. from re-reading it) do NOT clear `completedAt`. A finished book stays marked finished permanently — it's an achievement, not a live in-progress status.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/lib/readingProgress.test.ts`
 Expected: PASS (5 tests)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/readingProgress.ts tests/lib/readingProgress.test.ts
@@ -1111,7 +1113,7 @@ git commit -m "feat: add localStorage-based reading progress tracking"
 - Consumes: `getProgress`, `setProgress` from Task 6 (`lib/readingProgress.ts`); `chapter` from `ReadTarget` (`lib/resolveReadChunk.ts`, already returns it).
 - Produces: the chapter page's "Next" link becomes conditional on whether a next chapter exists — the no-next-chapter branch links to `/books/[bookId]/complete`, a route Task 8 creates. Until Task 8 exists, that link will 404 if actually clicked on a book's last chapter — acceptable within this task (verified by Task 8, not this one).
 
-- [ ] **Step 1: Create `ProgressTracker`, a silent client component that records progress on mount**
+- [x] **Step 1: Create `ProgressTracker`, a silent client component that records progress on mount**
 
 Progress is recorded at chapter granularity: the chapter page passes its *last* chunk's id/order_index (not a per-chunk position within the chapter), since the resume target is a chapter route.
 
@@ -1131,7 +1133,7 @@ export function ProgressTracker({ bookId, chunkId, chapter, orderIndex, totalChu
 }
 ```
 
-- [ ] **Step 2: Wire `ProgressTracker` into the chapter page, and add the last-chapter "Finish" transition**
+- [x] **Step 2: Wire `ProgressTracker` into the chapter page, and add the last-chapter "Finish" transition**
 
 Builds on the chapter-scroll page from the deviation note above (already fetches `chunks`, `previousChapter`, `nextChapter`, and renders `ScrollProgressBar`). Add a total-chunks count for the progress bar, mount `ProgressTracker` with the chapter's last chunk, and change the `nextChapter`-less branch of the Next link to route to `/complete` instead of rendering nothing:
 
@@ -1252,7 +1254,7 @@ export default async function ReadPage({ params }: { params: Promise<{ bookId: s
 }
 ```
 
-- [ ] **Step 3: Create `ContinueReadingButton`, replacing the static Start/Continue button on the overview page**
+- [x] **Step 3: Create `ContinueReadingButton`, replacing the static Start/Continue button on the overview page**
 
 ```typescript
 // components/reader/ContinueReadingButton.tsx
@@ -1290,7 +1292,7 @@ In `app/(reader)/books/[bookId]/page.tsx`, add the import `import { ContinueRead
 
 `readTarget` (from `resolveReadChunkId`, unchanged) still provides the server-rendered first-chapter fallback; the client component upgrades the label/target after mount based on `localStorage`. This does not touch or remove the `reading_progress`/auth code path inside `resolveReadChunkId` — it stays exactly as it is today.
 
-- [ ] **Step 4: Create `BookProgressBar` and add it to `BookCard`**
+- [x] **Step 4: Create `BookProgressBar` and add it to `BookCard`**
 
 ```typescript
 // components/reader/BookProgressBar.tsx
@@ -1331,7 +1333,7 @@ In `components/reader/BookCard.tsx`, add the import `import { BookProgressBar } 
         <BookProgressBar bookId={id} />
 ```
 
-- [ ] **Step 5: Typecheck and run the full suite**
+- [x] **Step 5: Typecheck and run the full suite**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors.
@@ -1339,11 +1341,11 @@ Expected: no errors.
 Run: `npx vitest run`
 Expected: all tests pass.
 
-- [ ] **Step 6: Verify in browser**
+- [x] **Step 6: Verify in browser**
 
 Using Chrome DevTools MCP: open a book, read a chapter or two, then navigate back to `/library` — confirm the progress bar now appears under that book's title/author with the correct percentage. Navigate to that book's overview page — confirm the button now reads "Continue Reading" and links to the chapter you left off at. Confirm a book you haven't started yet shows no progress bar on its library card and "Start Reading" on its overview page.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add components/reader/ProgressTracker.tsx components/reader/ContinueReadingButton.tsx components/reader/BookProgressBar.tsx "app/(reader)/books/[bookId]/(with-tabs)/read/[chapter]/page.tsx" app/\(reader\)/books/\[bookId\]/page.tsx components/reader/BookCard.tsx
@@ -1362,7 +1364,7 @@ git commit -m "feat: wire localStorage reading progress into reading page, overv
 - Consumes: `markCompleted` from Task 6 (`lib/readingProgress.ts`); consumes the `/books/[bookId]/complete` link created by Task 7's reading-page "Finish" button.
 - Produces: nothing consumed elsewhere in this plan — this is the terminal page of the reading flow.
 
-- [ ] **Step 1: Create `CompletionMarker`, a silent client component that marks the book completed on mount**
+- [x] **Step 1: Create `CompletionMarker`, a silent client component that marks the book completed on mount**
 
 ```typescript
 // components/reader/CompletionMarker.tsx
@@ -1380,7 +1382,7 @@ export function CompletionMarker({ bookId }: { bookId: string }) {
 }
 ```
 
-- [ ] **Step 2: Create the completion page**
+- [x] **Step 2: Create the completion page**
 
 ```typescript
 // app/(reader)/books/[bookId]/complete/page.tsx
@@ -1422,16 +1424,16 @@ export default async function CompletePage({ params }: { params: Promise<{ bookI
 
 Note this route sits directly under `app/(reader)/books/[bookId]/`, outside the `(with-tabs)` route group — same placement as the overview page — so it does not get the Read/Characters pill-tab nav wrapped around it, which is correct: you're done reading, not switching between reading modes.
 
-- [ ] **Step 3: Typecheck**
+- [x] **Step 3: Typecheck**
 
 Run: `npx tsc --noEmit -p .`
 Expected: no errors.
 
-- [ ] **Step 4: Verify in browser end-to-end**
+- [x] **Step 4: Verify in browser end-to-end**
 
 Using Chrome DevTools MCP: pick the shortest test book (Yellow Wallpaper), click through every chapter via "Next" until reaching the last one, confirm the link now reads "Finish The Yellow Wallpaper", click it, and confirm the completion page renders with the cover image, title, and correct chunk count. Then navigate back to `/library` — confirm that book's card now shows "Finished" instead of a percentage. Navigate to its overview page — confirm the button now reads "Read Again".
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add components/reader/CompletionMarker.tsx "app/(reader)/books/[bookId]/complete/page.tsx"

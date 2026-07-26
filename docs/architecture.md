@@ -9,7 +9,9 @@
 ReadGrafX has two runtime systems that share one Supabase database:
 
 1. **Content Pipeline** — offline, batch, run by a maintainer per book, before that book is visible to any reader. Produces abridged text, chunks, illustrations, and character data as shared assets. No end user ever triggers this.
-2. **Reader App** — the Next.js web app end users interact with: browse library, read abridged text, tap illustration indicators, view spoiler-gated character list, and (experiment only) chat with a character.
+2. **Reader App** — the Next.js web app end users interact with: browse library, read abridged text, view the character list (public, ungated — see §6), and (experiment only) chat with a character.
+
+> **Updated 2026-07-26:** this doc originally described a position-gated, auth-gated character list and a per-chunk paginated reading view. Both were superseded — the character list is now public/ungated (commit `dbf347c`, 2026-07-11) and the reading view is now per-chapter continuous scroll (`read/[chapter]/page.tsx`, 2026-07-26). §3, §4, and §6 below have been corrected to match; see `docs/implementationPlan.md`'s Global Constraints DEVIATION notes for the full history.
 
 ```
                      ┌─────────────────────────┐
@@ -61,29 +63,29 @@ readgrafx/
 │   ├── (reader)/
 │   │   ├── library/page.tsx             # book list
 │   │   ├── books/[bookId]/
-│   │   │   ├── page.tsx                 # redirects to last read chunk or chunk 1
-│   │   │   ├── read/[chunkId]/page.tsx  # paginated reading view
-│   │   │   └── characters/page.tsx      # spoiler-safe character list
+│   │   │   ├── page.tsx                 # overview page; Continue Reading resolves via lib/resolveReadChunk.ts
+│   │   │   ├── complete/page.tsx        # book-completion moment
+│   │   │   ├── (with-tabs)/read/[chapter]/page.tsx  # per-chapter continuous-scroll reading view
+│   │   │   └── (with-tabs)/characters/page.tsx      # public character list (no gating — see §6)
 │   │   └── layout.tsx
 │   ├── api/
-│   │   ├── progress/route.ts            # POST reading progress
-│   │   ├── illustrations/[chunkId]/route.ts  # GET pre-generated asset for a chunk
-│   │   ├── characters/route.ts          # GET position-gated character list
+│   │   ├── progress/route.ts            # POST reading progress — dormant, requires auth.uid() and nothing in the app calls it (see §6)
+│   │   ├── illustrations/[chunkId]/route.ts  # GET pre-generated asset for a chunk — dormant, scene illustrations deferred post-MVP
 │   │   └── chat/
-│   │       ├── sessions/route.ts        # POST create session (experiment)
-│   │       └── sessions/[id]/messages/route.ts  # POST message, capped
+│   │       ├── sessions/route.ts        # POST create session (experiment, unbuilt)
+│   │       └── sessions/[id]/messages/route.ts  # POST message, capped (experiment, unbuilt)
 │   └── layout.tsx
 ├── components/
-│   ├── reader/                  # PageView, IllustrateIndicator, IllustrationOverlay
-│   ├── characters/               # CharacterListItem, CharacterPortrait
-│   └── chat/                     # ChatWindow, MessageBubble, AiDisclosureBanner
+│   ├── reader/                  # BookCard, CharacterCard, ScrollProgressBar, ProgressTracker, ContinueReadingButton, BookProgressBar, CompletionMarker
+│   └── chat/                     # ChatWindow, MessageBubble, AiDisclosureBanner (experiment, unbuilt)
 ├── lib/
 │   ├── supabase/
 │   │   ├── client.ts             # browser client
 │   │   └── server.ts             # server client (RLS-aware, service-role for pipeline only)
+│   ├── getBookCharacters.ts      # public character list query (first-appearance snapshot per character) — used directly by characters/page.tsx, no API route
+│   ├── readingProgress.ts        # localStorage-based reading progress — used directly by client components, no API route
 │   ├── groq.ts                   # thin wrapper around Groq SDK calls (was claude.ts)
-│   ├── image-provider.ts         # thin wrapper around chosen image API
-│   └── spoilerGate.ts            # shared position-gating logic (used by API + pipeline)
+│   └── image-provider.ts         # thin wrapper around chosen image API
 ├── pipeline/                     # offline content pipeline — CLI only, never imported by app/
 │   ├── ingest.ts                 # fetch + normalize Gutenberg/Standard Ebooks source
 │   ├── abridge.ts                # chapter -> abridged chapter (Groq)
@@ -159,7 +161,10 @@ create table characters (
   first_appearance_chunk_id uuid not null references chunks(id)
 );
 
--- Character snapshots: position-gated description + portrait, one or more checkpoints per character
+-- Character snapshots: description + portrait, one or more checkpoints per character.
+-- The reader-facing character list (lib/getBookCharacters.ts) always shows the
+-- *first-appearance* snapshot, not the latest -- a soft anti-spoiler measure on
+-- description text, but the character list itself is public/ungated (see §6).
 create table character_snapshots (
   id uuid primary key default gen_random_uuid(),
   character_id uuid not null references characters(id) on delete cascade,
@@ -170,7 +175,11 @@ create table character_snapshots (
 );
 create index character_snapshots_char_idx on character_snapshots (character_id, checkpoint_chunk_id);
 
--- Reading progress: one row per user per book
+-- Reading progress: one row per user per book.
+-- Dormant as of 2026-07-26 -- no auth UI exists, so no request is ever
+-- authenticated and this table stays empty in practice. Reading progress is
+-- currently tracked client-side in localStorage instead (lib/readingProgress.ts).
+-- Kept for a future real-auth build, not actively read/written today.
 create table reading_progress (
   user_id uuid not null references auth.users(id) on delete cascade,
   book_id uuid not null references books(id) on delete cascade,
@@ -249,15 +258,14 @@ All routes below are read-heavy and cheap except the chat routes (the one variab
 
 | Route | Method | Purpose | Notes |
 |---|---|---|---|
-| `/api/progress` | POST `{bookId, chunkId}` | Upsert `reading_progress` | Called on page turn, debounced client-side |
-| `/api/illustrations/[chunkId]` | GET | Return the illustration row for a chunk, if one exists | 404 if chunk isn't a pre-selected moment — client only shows the indicator where this would 200 |
-| `/api/characters?bookId=&upToChunk=` | GET | Position-gated character list | Pure filter query: `first_appearance_chunk.order_index <= upToChunk.order_index`, joined to the latest `character_snapshots` row not exceeding `upToChunk` — **no live model call**, matches Tech Spec §4 |
-| `/api/chat/sessions` | POST `{bookId, characterId}` | Create a capped chat session at the reader's current `reading_progress` position | `started_chunk_id` locked at creation; session's spoiler boundary never moves even if the reader keeps reading elsewhere |
-| `/api/chat/sessions/[id]/messages` | POST `{content}` | Send a message, get character reply | Rejects once `message_count >= message_cap`; system prompt built from `character_snapshots` at `started_chunk_id` + plot summary up to that point only, per Tech Spec §8 spoiler-gating design |
+| `/api/progress` | POST `{bookId, chunkId}` | Upsert `reading_progress` | **Dormant** — requires `auth.uid()`, but no auth UI exists, so this always 401s and nothing in the app calls it. Real reading progress is client-side `localStorage` (`lib/readingProgress.ts`), no route involved. |
+| `/api/illustrations/[chunkId]` | GET | Return the illustration row for a chunk, if one exists | **Dormant** — scene illustrations are deferred post-MVP (2026-07-06); no `illustrations` rows are ever created, so this always 404s. |
+| `/api/chat/sessions` | POST `{bookId, characterId}` | Create a capped chat session at the reader's current `reading_progress` position | Experiment, **unbuilt**. If built, its spoiler-boundary design (locked at session creation to the reader's position) needs re-validation against the character-list change below — it was designed assuming the position-gated list this section used to describe. |
+| `/api/chat/sessions/[id]/messages` | POST `{content}` | Send a message, get character reply | Experiment, **unbuilt**. Same caveat as above. |
 
-**Illustration reveal flow (Product Context §5, steps 3–6):** the client already knows which chunk positions have indicators (returned alongside chunk content, e.g. `chunks` query joined to `illustrations` to flag `hasIllustration: boolean`) — tapping the indicator is a plain fetch to `/api/illustrations/[chunkId]`, not a generation trigger. Dismissal (scroll/navigate) is client-only state, no request.
+There is no `/api/characters` route. The character list is public and ungated: `characters/page.tsx` calls `lib/getBookCharacters.ts` directly as a Server Component (no fetch, no API layer), returning every character in the book with their first-appearance `character_snapshots` description — no auth check, no position filter. This replaced the originally-designed position-gated `/api/characters?bookId=&upToChunk=` route (commit `dbf347c`, 2026-07-11); see `docs/implementationPlan.md`'s Global Constraints DEVIATION note for the full history and open questions this leaves if auth is ever built.
 
-**Character list gating enforcement:** `upToChunk` must be derived server-side from the authenticated user's `reading_progress` row, **not** trusted from a client-supplied query param — otherwise a reader could pass an arbitrary future `chunkId` and defeat the spoiler gate. Route should read `reading_progress.last_chunk_id` for `auth.uid()` and ignore/validate any client-supplied position against it.
+**Illustration reveal flow described in the original Product Context §5, steps 3–6, does not apply** — that whole feature (key-moment selection, scene extraction, image generation, "Illustrate this scene" UI) is deferred post-MVP. The code referenced by the dormant `/api/illustrations/[chunkId]` row above still exists but is never invoked from the reading page.
 
 ---
 
@@ -297,9 +305,9 @@ Confirms Technical Spec §10, pointing at the concrete pieces above:
 2. `pipeline/ingest.ts` + `pipeline/abridge.ts` for 3–5 books — tune the abridging prompt in `pipeline/prompts/` before anything downstream reads its output.
 3. `pipeline/chunk.ts`, `pipeline/selectKeyMoments.ts`, `pipeline/extractCharacters.ts`.
 4. `pipeline/extractScene.ts`, `pipeline/generateIllustrations.ts`, `pipeline/generatePortraits.ts` — decide the image provider here if not already chosen.
-5. `app/(reader)/books/[bookId]/read/[chunkId]/page.tsx` — paginated view, "Abridged Edition" label, progress tracking via `/api/progress`.
-6. Illustration indicator + `/api/illustrations/[chunkId]` + reveal/dismiss UI.
-7. `app/(reader)/books/[bookId]/characters/page.tsx` + `/api/characters`.
+5. `app/(reader)/books/[bookId]/(with-tabs)/read/[chapter]/page.tsx` — per-chapter continuous-scroll view, "Abridged Edition" label, `localStorage`-based progress tracking (superseded the originally-planned per-chunk pagination + `/api/progress`, see `docs/implementationPlan.md` DEVIATION notes).
+6. Illustration indicator + `/api/illustrations/[chunkId]` + reveal/dismiss UI. *(Deferred post-MVP — built but unwired.)*
+7. `app/(reader)/books/[bookId]/(with-tabs)/characters/page.tsx` via `lib/getBookCharacters.ts` (superseded the originally-planned position-gated `/api/characters` route).
 8. Run `pipeline/run.ts` across the remaining books to reach 15–25 titles; set `is_published = true` per book.
 9. Closed beta on core features (1–8); instrument completion/immersion/abridgment-quality/cost metrics from Product Context §6.
 10. Separately: `chat_sessions`/`chat_messages` migration, `/api/chat/*` routes, `components/chat/`, adversarial spoiler-gating tests, cost-per-session tracking — per Tech Spec §8 constraints.

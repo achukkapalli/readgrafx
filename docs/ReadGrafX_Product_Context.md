@@ -24,10 +24,10 @@ Readers begin books with excitement but abandon them before finishing. The cause
 
 | Cause | Addressed by |
 |---|---|
-| Difficulty visualizing scenes | Contextual illustration |
+| Difficulty visualizing scenes | Contextual illustration *(deferred post-MVP, see §4 — not addressed by the current build)* |
 | Long text causes fatigue | Abridgment |
-| Competing visual entertainment | Illustration + (future) episodic delivery |
-| Reading feels passive vs. interactive | Character chat (see Technical Spec §Phase 2) |
+| Competing visual entertainment | Illustration *(deferred, see above)* + (future) episodic delivery |
+| Reading feels passive vs. interactive | Character chat (see Technical Spec §Phase 2) *(unbuilt experiment, see §4)* |
 | Low attention spans from short-form content | Abridgment + (future) episodic delivery |
 
 There is no existing tool that layers AI-generated, scene-specific artwork and an interactive character layer on top of book text as a reading companion.
@@ -44,18 +44,17 @@ There is no existing tool that layers AI-generated, scene-specific artwork and a
 
 ## 4. MVP Scope
 
+> **Updated 2026-07-26** to match two shipped product decisions this section originally didn't reflect: scene illustrations were deferred post-MVP (2026-07-06), and the character list dropped position-gating in favor of a public list (2026-07-11, commit `dbf347c`). See `docs/implementationPlan.md`'s Global Constraints DEVIATION notes for the full history.
+
 ### In scope
 - A curated set of **15–25 public domain books** (via Project Gutenberg / Standard Ebooks) — genre-diverse: gothic, romance, adventure, mystery, fantasy-adjacent classics (e.g. Dracula, Pride and Prejudice, The Picture of Dorian Gray, Sherlock Holmes stories, Frankenstein, The Wonderful Wizard of Oz)
 - **Abridged-only reading mode**: every book is shown as a faithful, essence-preserving condensed version of each chapter — not the unabridged original. Clearly labeled "Abridged Edition" in the UI. This is the only mode in MVP — no toggle to original text.
-- A simple reading interface (web app) that paginates the abridged text
-- A small number (1–3) of **pre-generated illustrations per chapter**, at the most narratively significant moments, shared across all readers of that book
-- An **"Illustrate this scene"** action that appears only at those pre-selected moments in the text and reveals the corresponding pre-generated image
-- A **spoiler-safe character list** per book, showing only characters the reader has already encountered, with position-gated descriptions
-- Illustrations are viewed on tap and dismissed on scroll/navigation — no personal save/gallery feature in MVP (may be reconsidered post-validation)
-- Basic reading progress tracking (which page/chunk the user is on, per book)
+- A reading interface (web app) that presents each chapter as continuous scroll, with a scroll-position progress indicator
+- A **public character list** per book: every character appears immediately (no position gating, no auth required), each with a portrait and a description pinned to their *first appearance* in the story — a soft, static anti-spoiler measure on description text, not a hard gate on which characters are visible
+- Reading progress tracking (which chapter the reader is on, per book) and a designed completion moment on finishing — currently **per-browser** (`localStorage`), not per-account, since there's no auth system yet; see Technical Spec/Architecture for why
 
 ### Scoped-down experiment (validate before committing further)
-- **Character chat**: talk to a story character in their voice/personality, spoiler-gated to the reader's current position. This is the one feature in MVP scope that carries genuine per-user variable cost (see Technical Spec, Phase 2 section) — treat as a small, hard-capped experiment (1–2 books, a handful of characters) rather than a full launch feature, until engagement data justifies the cost.
+- **Character chat**: talk to a story character in their voice/personality, spoiler-gated to the reader's current position. This is the one feature in MVP scope that carries genuine per-user variable cost (see Technical Spec, Phase 2 section) — treat as a small, hard-capped experiment (1–2 books, a handful of characters) rather than a full launch feature, until engagement data justifies the cost. **Needs re-validation before this track starts:** its spoiler-gating design assumed the position-gated character list described above before that list was made public — check whether the chat's own boundary design still makes sense against a character list that no longer hides anything.
 
 ### Explicitly out of scope for MVP
 - Any copyrighted/trade-published book content
@@ -70,6 +69,7 @@ There is no existing tool that layers AI-generated, scene-specific artwork and a
 - Personal saved-illustrations gallery (removed from MVP scope for now — illustrations are view-on-tap only)
 - Persistent memory across character-chat sessions
 - Character chat for any book based on real historical figures (right-of-publicity concern, separate from fictional-character IP)
+- **Scene illustrations and the "Illustrate this scene" reveal action — deferred post-MVP (decided 2026-07-06).** This was originally listed as in-scope (pre-generated illustrations at 1–3 key moments per chapter); the code for it (`pipeline/extractScene.ts`, `pipeline/generateIllustrations.ts`, `app/api/illustrations/[chunkId]/route.ts`, `components/reader/IllustrationOverlay.tsx`) still exists but is intentionally unwired. Revisit once the abridgment+portraits core is validated. This directly affects §2's problem-statement mapping and §3's "Kindle + Midjourney" framing — the MVP currently ships without the feature that motivated most of the original pitch (see §7).
 
 ### MVP target users
 A small closed beta (10–30 people) — ideally BookTok/Goodreads-style readers and a few non-habitual readers, to test both "does this help committed readers enjoy classics more" and "does this help lapsed readers finish something."
@@ -78,15 +78,15 @@ A small closed beta (10–30 people) — ideally BookTok/Goodreads-style readers
 
 ## 5. Core User Flow
 
-1. User picks a book from the curated library and sees it clearly labeled as an "Abridged Edition."
-2. User reads the abridged text in a clean, paginated view (chapter/page-based, not infinite scroll).
-3. At the 1–3 pre-selected high-impact moments per chapter, an "Illustrate this scene" indicator appears in the text (elsewhere in the chapter, no indicator is shown).
-4. User taps it; the app fetches the corresponding **pre-generated** illustration for that moment (already produced during the offline content pipeline — no live generation call happens here).
-5. Illustration renders inline with a brief reveal animation (near-instant, since it's a cached fetch, not a generation call).
-6. Illustration dismisses on scroll/navigation — nothing is saved (no personal gallery in MVP).
-7. Separately, at any point, the user can open the **character list** for the book, which shows only characters encountered so far, each with a position-gated description and portrait.
-8. Optionally (experiment), the user can tap into a **chat with a character**, spoiler-gated to their current reading position.
-9. User continues reading; the cycle repeats at their discretion.
+*(Updated 2026-07-26 — steps 3-6 of the originally-designed flow, the scene-illustration reveal, are deferred post-MVP; see §4.)*
+
+1. User picks a book from the curated library and sees it clearly labeled as an "Abridged Edition," with real cover art and an author portrait.
+2. User reads the abridged text as continuous scroll within each chapter, with a scroll-position progress bar; Previous/Next navigation moves between chapters.
+3. Separately, at any point, the user can open the **character list** for the book, which shows every character immediately, each with a portrait and a description pinned to their first appearance in the story.
+4. Optionally (experiment, unbuilt, needs re-validation per §4), the user can tap into a **chat with a character**, spoiler-gated to their current reading position.
+5. Reading progress (which chapter, how far through the book) is tracked in the browser and surfaces as a "Continue Reading" button and a progress bar on the library card.
+6. On finishing the last chapter, the user reaches a completion page (cover art + confirmation), and the library card marks the book "Finished."
+7. User continues reading other books; the cycle repeats at their discretion.
 
 ---
 

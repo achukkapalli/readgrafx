@@ -1,10 +1,10 @@
 # ReadGrafX — Improvement Areas
 
-Audit snapshot from 2026-07-12, after the character-description-quality rework (two-pass extraction, rolling-context-window fix, empty-description guard) shipped and all 3 fast-test books were backfilled. Each item names the actual file/mechanism involved and why it matters. Ordered by priority within each section.
+Audit snapshot from 2026-07-12, after the character-description-quality rework (two-pass extraction, rolling-context-window fix, empty-description guard) shipped and all 3 fast-test books were backfilled. Each item names the actual file/mechanism involved and why it matters. Ordered by priority within each section. **This is a point-in-time snapshot — items get annotated `RESOLVED` inline as they're fixed, rather than removed, so the audit trail stays intact.**
 
 ## Implementation
 
-1. **Reading progress is never actually recorded — "Continue Reading" is dead code in production.** The reading page never calls `/api/progress`, so no `reading_progress` row is ever created through normal use. The route exists and is tested, but the resume feature (built this session) can never fire for a real reader without a client-side hook that POSTs on page load/navigation.
+1. ~~**Reading progress is never actually recorded — "Continue Reading" is dead code in production.**~~ **RESOLVED 2026-07-26.** Not by fixing the `/api/progress` path this item describes — that route is still dormant (it requires auth, and no auth UI exists). Instead, reading progress moved to a `localStorage`-based mechanism (`lib/readingProgress.ts`, `ProgressTracker`/`ContinueReadingButton`/`BookProgressBar`/`CompletionMarker`) that needs no auth at all. See `docs/superpowers/plans/2026-07-12-reading-engagement-redesign.md` (Tasks 6-8, now complete) and `docs/architecture.md` §6.
 
 2. **No cost tracking is wired up despite the schema existing for it.** `pipeline_runs` exists specifically to answer the stated "cost per book" success metric, but nothing inserts into it. Given this session already hit two real quota walls (Gemini, then Groq's daily cap), flying blind on cost is now a proven risk, not hypothetical.
 
@@ -24,7 +24,7 @@ Audit snapshot from 2026-07-12, after the character-description-quality rework (
 
 1. **No authentication UI exists anywhere.** `reading_progress` is fully gated on `auth.uid()`, but there's no sign-in page at all. Combined with Implementation #1, the entire per-user layer of this architecture is currently unreachable — the product only works as a fully anonymous experience right now.
 
-2. **The character-list redesign is an undocumented deviation from the architecture docs.** `architecture.md` and the product context doc both still describe position-gated character reveals; the shipped behavior (show all main cast immediately) was a deliberate, approved call, but the docs were never updated, so they now describe a system that doesn't exist.
+2. ~~**The character-list redesign is an undocumented deviation from the architecture docs.**~~ **RESOLVED 2026-07-26.** `architecture.md` §1/§3/§4/§6/§8 and `ReadGrafX_Product_Context.md` §4/§5 have been corrected to describe the actual shipped behavior (public character list, first-appearance-only descriptions, no auth gate), with cross-references to `docs/implementationPlan.md`'s DEVIATION notes for the history.
 
 3. **`pipeline`/`app` isolation is documented intent but not enforced.** Nothing (no lint rule) stops a future `app/` route from importing straight from `pipeline/` and accidentally using the service-role key.
 
@@ -38,7 +38,7 @@ Audit snapshot from 2026-07-12, after the character-description-quality rework (
 
 1. **Zero error/loading/not-found boundaries anywhere** — no `error.tsx`/`loading.tsx`/`not-found.tsx`. A bad id or a Supabase hiccup surfaces Next.js's generic unstyled error page.
 
-2. **The reading page will crash on an invalid `chunkId`** — non-null assertions with no `notFound()` guard.
+2. ~~**The reading page will crash on an invalid `chunkId`** — non-null assertions with no `notFound()` guard.~~ **RESOLVED incidentally, 2026-07-26.** The reading page was rearchitected around `chapter` instead of `chunkId` (see `docs/superpowers/plans/2026-07-12-reading-engagement-redesign.md`); the new page has no non-null assertions and calls `notFound()` explicitly when a chapter has zero chunks. Not a targeted fix — a side effect of the rearchitecture — worth a quick look to confirm no other route regressed this same pattern.
 
 3. **Reading navigation is forward-only** — a "Next" button but no "Previous."
 
